@@ -55,7 +55,10 @@ pub use geometry::{Bounds, magnetic_variation, screen_bounds, world_to_local};
 pub use geometry::{local_to_world, screen_size};
 pub use menu::{MenuHandlerFn, PluginMenu};
 pub use menu_item::MenuItem;
-pub use navigation::{FmsEntry, fms_destination, fms_entries, load_fms_plan, set_fms_destination};
+pub use navigation::{
+    FmsEntry, FmsFix, fms_destination, fms_entries, fms_fix, fms_plan_api_available, load_fms_plan,
+    set_fms_destination,
+};
 pub use owned_array::OwnedFloatArray;
 pub use owned_dataref::OwnedDataRef;
 pub use paths::{current_aircraft_path, plugin_directory, preferences_directory, system_path};
