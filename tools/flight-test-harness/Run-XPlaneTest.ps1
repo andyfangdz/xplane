@@ -1,5 +1,5 @@
 param(
- [ValidateSet('Flight','Performance')][string]$Mode='Flight',
+ [ValidateSet('Flight','Performance','Field')][string]$Mode='Flight',
  [string]$Config="$PSScriptRoot/configs/smoke.json",
  [string]$XPlaneRoot='D:\X-Plane 12',
  [string]$Name=('XPT_'+[datetime]::UtcNow.ToString('yyyyMMdd_HHmmss')),
@@ -26,11 +26,15 @@ $run=Join-Path $root "Output/performance-tests/$Name"
 $python=Join-Path $PSScriptRoot '.venv/Scripts/python.exe'
 $Config=[IO.Path]::GetFullPath($Config)
 $module=if($Mode -eq 'Performance'){'xpt.perf_cli'}else{'xpt.cli'}
+$field=$Mode -eq 'Field'
+if($field -and ($VisibleSimulator -or $OpenXR -or $RecordVideo -or $RenderingProfile -eq 'User' -or $InjectFailure -eq 'after_worker_launch')){
+ throw 'Field mode requires a hidden 2D session without a recorder or worker'
+}
 if($Mode -eq 'Performance' -and $RecordVideo){throw 'Video recording is excluded from performance measurements'}
 if($TraceFlight -and ($Mode -ne 'Flight' -or $RecordVideo -or -not $VisibleSimulator -or $RenderingProfile -ne 'User2D')){throw 'TraceFlight requires Flight mode, visible User2D and no video'}
 if(Test-Path -LiteralPath $run){throw 'Run directory already exists; use a fresh name'}
 if(Get-Process X-Plane -ErrorAction SilentlyContinue){throw 'Close X-Plane before launching an isolated harness session'}
-if(-not (Test-Path -LiteralPath $python)){& "$PSScriptRoot/scripts/Bootstrap.ps1"}
+if(-not $field -and -not (Test-Path -LiteralPath $python)){& "$PSScriptRoot/scripts/Bootstrap.ps1"}
 $null=Assert-InRoot $run (Join-Path $root 'Output/performance-tests')
 $campaignLock=[IO.File]::Open((Join-Path $root 'Output/performance-tests/.xpt-session.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
 $owner=Get-ProcessRecord (Get-Process -Id $PID)
@@ -42,19 +46,33 @@ $m.global_plugin_isolation=@()
 $exitCode=1
 $worker=$null
 try{
- Push-Location $PSScriptRoot
- try{
-  & $python -m $module validate --config $Config
-  if($LASTEXITCODE -ne 0){throw 'Configuration validation failed'}
-  if($Mode -eq 'Performance'){
-   & $python -m xpt.perf_cli preflight --config $Config --root $root
-   if($LASTEXITCODE -ne 0){throw 'Performance capture preflight failed'}
-  }
-  if(-not $SkipBuild){& "$PSScriptRoot/scripts/Build-Native.ps1" -XPlaneRoot $root}
- }finally{Pop-Location}
+ $simArgs=@("--web_server_port=$ApiPort",'--no_joysticks','--no_save_prefs','--no_crash_reporter')
+ if($field){
+  # A separate Web API client owns flight setup and sampling. No temporary
+  # helpers, TorqueSim state, guidance worker or landing report are involved.
+  $aircraft=Join-Path $root 'Aircraft/SR20 G6 Field Edition'
+  $m.aircraft=Join-Path $aircraft 'SR20_G6.acf'
+  $m.api_port=$ApiPort
+  $sourceFiles=@(Get-Item -LiteralPath $m.aircraft)+@(Get-ChildItem -LiteralPath "$aircraft/plugins" -Recurse -File|Where-Object {$_.Extension -in @('.xpl','.dll','.lua')})
+  $simArgs+=@('--no_sound',('--script="'+$run+'/startup.test"'),'--load_acf="Aircraft/SR20 G6 Field Edition/SR20_G6.acf"')
+  if($NoDefragment){$simArgs+='--gfx_no_defragment'}
+  $m.preflight=Assert-SimReady -XPlaneRoot $root -ApiPort $ApiPort -Arguments $simArgs
+ }else{
+  Push-Location $PSScriptRoot
+  try{
+   & $python -m $module validate --config $Config
+   if($LASTEXITCODE -ne 0){throw 'Configuration validation failed'}
+   if($Mode -eq 'Performance'){
+    & $python -m xpt.perf_cli preflight --config $Config --root $root
+    if($LASTEXITCODE -ne 0){throw 'Performance capture preflight failed'}
+   }
+   if(-not $SkipBuild){& "$PSScriptRoot/scripts/Build-Native.ps1" -XPlaneRoot $root}
+  }finally{Pop-Location}
+ }
  $listener=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,$ApiPort)
  try{$listener.Start()}finally{$listener.Stop()}
  $helperNames=@('SR20G6TestController','XPTNativeGuidance')
+ if($field){$helperNames=@()}
  if($Mode -eq 'Performance'){$helperNames=@('XPTPerformanceRecorder')}
  if($TraceFlight){$helperNames+='XPTPerformanceRecorder'}
  if($RecordVideo){$helperNames+='XPTVideoHUD'}
@@ -65,7 +83,9 @@ try{
  }
  New-Item -ItemType Directory -Path $run | Out-Null
  Write-Record "$run/session.json" $m
- Copy-Item -LiteralPath $Config -Destination "$run/requested-config.json"
+ if($field){
+  [IO.File]::WriteAllText("$run/startup.test","A`n1000`nCLI_SCRIPT`n`nwait 1`n",[Text.Encoding]::ASCII)
+ }else{Copy-Item -LiteralPath $Config -Destination "$run/requested-config.json"}
  # Recovery is available before the first installation mutation.
  $shell=(Get-Process -Id $PID).Path
  $watch=Start-Process -FilePath $shell -ArgumentList @('-NoProfile','-File',('"'+$PSScriptRoot+'/scripts/Watch-Owner.ps1"'),'-RunDirectory',('"'+$run+'"')) -WindowStyle Hidden -PassThru -RedirectStandardOutput "$run/watchdog.log" -RedirectStandardError "$run/watchdog-error.log"
@@ -84,7 +104,9 @@ try{
  }
  Write-Record "$run/session.json" $m
  foreach($plugin in $m.global_plugin_isolation){Move-Exact $plugin.live $plugin.parked $root;Assert-Files $plugin.parked $plugin.files}
- foreach($relative in @('Output/preferences','Output/SR20')){
+ $stateDirectories=@('Output/preferences')
+ if(-not $field){$stateDirectories+='Output/SR20'}
+ foreach($relative in $stateDirectories){
   $live=Join-Path $root $relative;$key=Split-Path $relative -Leaf
   $files=Get-FileInventory $live
   $backup=Join-Path $run "backup-$key"
@@ -100,7 +122,9 @@ try{
   $m.scenery_index=@{live=$index;backup=(Join-Path $run 'original-scenery_packs.ini');sha256=(Get-FileHash -LiteralPath $index).Hash}
   Copy-Item -LiteralPath $index -Destination $m.scenery_index.backup
  }
- $sourceFiles=@(Get-Item -LiteralPath "$root/Aircraft/X-Aviation/TorqueSim SR20/SR20.acf")+@(Get-ChildItem -LiteralPath "$root/Aircraft/X-Aviation/TorqueSim SR20/plugins" -Recurse -File|Where-Object {$_.Extension -in @('.xpl','.dll')})
+ if(-not $field){
+  $sourceFiles=@(Get-Item -LiteralPath "$root/Aircraft/X-Aviation/TorqueSim SR20/SR20.acf")+@(Get-ChildItem -LiteralPath "$root/Aircraft/X-Aviation/TorqueSim SR20/plugins" -Recurse -File|Where-Object {$_.Extension -in @('.xpl','.dll')})
+ }
  $m.source_hashes=@($sourceFiles|ForEach-Object {@{path=$_.FullName;sha256=(Get-FileHash -LiteralPath $_.FullName).Hash}})
  Write-Record "$run/session.json" $m
  if(-not $KeepCustomScenery){
@@ -144,7 +168,6 @@ try{
  $m.rendering_profile=$RenderingProfile;$m.rendering_preferences=$renderPrefs;Write-Record "$run/session.json" $m
  if($InjectFailure -eq 'after_prepare'){throw 'Injected failure after preparation'}
  if($InjectFailure -eq 'owner_exit_after_prepare'){[Environment]::Exit(23)}
- $simArgs=@("--web_server_port=$ApiPort",'--no_joysticks','--no_save_prefs','--no_crash_reporter')
  if($Mode -eq 'Performance'){
   Push-Location $PSScriptRoot
   try{
@@ -154,9 +177,11 @@ try{
   $m.performance_launch_json="$run/flight-init.json"
   $simArgs+=@('--pref:_show_qfl_on_start=0',('--new_flight_json="'+$run+'/flight-init.json"'))
  }
- if($NoDefragment){$simArgs+='--gfx_no_defragment'}
- if($OpenXR){$simArgs+='--open_xr'}
- if(-not $RecordVideo){$simArgs+='--no_sound'}
+ if(-not $field){
+  if($NoDefragment){$simArgs+='--gfx_no_defragment'}
+  if($OpenXR){$simArgs+='--open_xr'}
+  if(-not $RecordVideo){$simArgs+='--no_sound'}
+ }
  $simWindowStyle=if($VisibleSimulator){'Normal'}else{'Hidden'}
  $m.visible_simulator=$VisibleSimulator.IsPresent
  $m.launch_qpc=[Diagnostics.Stopwatch]::GetTimestamp()
@@ -164,19 +189,56 @@ try{
  $sim=Start-Process -FilePath "$root/X-Plane.exe" -WorkingDirectory $root -ArgumentList $simArgs -WindowStyle $simWindowStyle -PassThru
  $m.simulator=Get-ProcessRecord $sim;$m.simulator.arguments=$simArgs;Write-Record "$run/session.json" $m
  if($InjectFailure -eq 'after_launch'){throw 'Injected failure after simulator launch'}
- $worker=Start-Process -FilePath $python -WorkingDirectory $PSScriptRoot -ArgumentList @('-m',$module,'worker','--run',('"'+$run+'"'),'--port',"$ApiPort") -WindowStyle Hidden -PassThru -RedirectStandardOutput "$run/worker.log" -RedirectStandardError "$run/worker-error.log"
- if($InjectFailure -eq 'after_worker_launch'){throw 'Injected failure before worker identity publication'}
- $m.worker=Get-ProcessRecord $worker;Write-Record "$run/session.json" $m
- Write-Output "Run directory: $run"
- Write-Output "Status: & '$python' -m xpt.cli status --run '$run'"
- while(-not $worker.HasExited){Start-Sleep -Seconds 1;$worker.Refresh()}
- $exitCode=$worker.ExitCode
- if($exitCode -ne 0){throw "Worker failed with exit code $exitCode; see worker-error.log"}
+ if($field){
+  Write-Output "Field test session on port $ApiPort. Create $run/stop.request to finish."
+  $elapsed=[Diagnostics.Stopwatch]::StartNew()
+  $stable=$null
+  $ready=$false
+  while(-not (Test-Path -LiteralPath "$run/stop.request" -PathType Leaf)){
+   if($sim.WaitForExit(1000)){throw "Simulator exited unexpectedly with code $($sim.ExitCode)"}
+   if($elapsed.Elapsed.TotalMinutes -ge 40){throw 'Field session exceeded its 40-minute limit'}
+   if($ready){continue}
+   if($elapsed.Elapsed.TotalSeconds -ge 240){throw 'Field simulator API did not stabilize within four minutes'}
+   try{
+    $catalog=Invoke-SimApi -ApiPort $ApiPort -Path '/datarefs?limit=1'
+    if($null -eq $catalog.data){throw 'No dataref catalog'}
+   }catch{$stable=$null;continue}
+   if(-not $stable){$stable=[Diagnostics.Stopwatch]::StartNew()}
+   if($stable.Elapsed.TotalSeconds -ge 20){
+    # On a cold start the catalog can be available while the simulator is
+    # still loading the initial aircraft. Posting /flight then can stall it.
+    try{
+     $clockId=Get-SimDatarefId $ApiPort 'sim/time/total_running_time_sec'
+     $clock=(Invoke-SimApi -ApiPort $ApiPort -Path "/datarefs/$clockId/value").data
+     if($clock -lt 2){continue}
+    }catch{continue}
+    Write-Record "$run/simulator-readiness.json" @{api_port=$ApiPort;stable_seconds=$stable.Elapsed.TotalSeconds;running_seconds=$clock;elapsed_seconds=$elapsed.Elapsed.TotalSeconds;utc=[datetime]::UtcNow.ToString('o')}
+    $ready=$true
+   }
+  }
+  $exitCode=0
+ }else{
+  $worker=Start-Process -FilePath $python -WorkingDirectory $PSScriptRoot -ArgumentList @('-m',$module,'worker','--run',('"'+$run+'"'),'--port',"$ApiPort") -WindowStyle Hidden -PassThru -RedirectStandardOutput "$run/worker.log" -RedirectStandardError "$run/worker-error.log"
+  if($InjectFailure -eq 'after_worker_launch'){throw 'Injected failure before worker identity publication'}
+  $m.worker=Get-ProcessRecord $worker;Write-Record "$run/session.json" $m
+  Write-Output "Run directory: $run"
+  Write-Output "Status: & '$python' -m xpt.cli status --run '$run'"
+  while(-not $worker.HasExited){Start-Sleep -Seconds 1;$worker.Refresh()}
+  $exitCode=$worker.ExitCode
+  if($exitCode -ne 0){throw "Worker failed with exit code $exitCode; see worker-error.log"}
+ }
 }catch{
  if(Test-Path -LiteralPath $run){Write-Record "$run/runner-error.json" @{error=$_.Exception.Message;stack=$_.ScriptStackTrace;utc=[datetime]::UtcNow.ToString('o')}}
  Write-Error $_ -ErrorAction Continue
  $exitCode=1
 }finally{
+ if($field -and $m.simulator){
+  try{
+   $quit=Stop-XPlaneCleanly -Record $m.simulator -ApiPort $ApiPort -XPlaneRoot $root -EvidenceDirectory $run
+   Write-Record "$run/quit.json" $quit
+   if(-not $quit.clean){Write-Error 'Unclean Field shutdown. See quit.json.' -ErrorAction Continue;$exitCode=1}
+  }catch{Write-Error $_ -ErrorAction Continue;$exitCode=1}
+ }
  try{
   # A failed manifest write must not orphan the just-started worker. It waits
   # for its published identity before opening the simulator API.
@@ -186,8 +248,10 @@ try{
   }
   if(Test-Path -LiteralPath "$run/session.json"){
    & "$PSScriptRoot/scripts/Restore-Session.ps1" -RunDirectory $run
-   Push-Location $PSScriptRoot
-   try{& $python -m $module report --run $run;if($LASTEXITCODE -ne 0){$exitCode=1}}finally{Pop-Location}
+   if(-not $field){
+    Push-Location $PSScriptRoot
+    try{& $python -m $module report --run $run;if($LASTEXITCODE -ne 0){$exitCode=1}}finally{Pop-Location}
+   }
   }
  }catch{Write-Error $_ -ErrorAction Continue;$exitCode=1}
  $campaignLock.Dispose()

@@ -28,6 +28,14 @@ The launcher bootstraps its Python 3.13 environment if needed. Dependencies are 
 
 If external hardware software writes control axes despite `--no_joysticks`, isolate its plugin explicitly for a test. For example, the Rust verification campaigns use `-IsolateGlobalPlugin TelemFFB-XPP`. The launcher records every file before the atomic move and recovery verifies the exact files, hashes, and restored plugin names. The default retains all global plugins.
 
+## SR20 G6 Field Edition
+
+Use `-Mode Field` with the separately installed [SR20 G6 Field Edition](../sr20g6/) for a hidden session driven by its Web API trials. This mode hashes the Field Edition ACF and plugin files and skips the TorqueSim setup, helper deployment and landing worker. The installation guard, preference backup, owner watchdog and recovery still apply.
+
+Run `./Run-XPlaneTest.ps1 -Mode Field -Name XPT_Field_01 -ApiPort 8097` in a dedicated PowerShell 7 process. The simulator starts with the Field Edition ACF. Wait for `simulator-readiness.json` under `Output/performance-tests/XPT_Field_01` before starting the client on the same port. That marker confirms 20 seconds of Web API availability and at least two seconds on the simulator clock. The client must load and verify the aircraft for each trial.
+
+Create an empty `stop.request` in the run directory when the client has finished. The session times out after 40 minutes. Check `quit.json` for a clean exit and `restoration.json` for verified recovery. Flight outcomes belong to the trial records.
+
 ## Observe and cancel
 
 The worker publishes `status.json` atomically and appends phase changes to `events.jsonl`. Its read-only browser status URL appears in `worker.log` and `status.json`. The server binds only to loopback and exposes `/status` and `/events`; it cannot operate the aircraft or read arbitrary files.

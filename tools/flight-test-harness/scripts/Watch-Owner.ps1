@@ -8,6 +8,7 @@ while($true){
  if(-not (Test-ProcessIdentity $m.owner)){
   Write-Record "$RunDirectory/owner-loss.json" @{error='Launcher process ended before restoration';utc=[datetime]::UtcNow.ToString('o')}
   & "$PSScriptRoot/Restore-Session.ps1" -RunDirectory $RunDirectory
+  if($m.mode -eq 'Field'){exit}
   Push-Location $m.project_root
   $module=if($m.mode -eq 'Performance'){'xpt.perf_cli'}else{'xpt.cli'}
   try{& (Join-Path $m.project_root '.venv/Scripts/python.exe') -m $module report --run $RunDirectory}finally{Pop-Location}
