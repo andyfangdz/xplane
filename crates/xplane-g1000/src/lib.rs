@@ -26,7 +26,7 @@ mod page;
 #[cfg(windows)]
 mod panel;
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, windows, any(feature = "c182", feature = "da40")))]
 mod frames;
 
 #[cfg(windows)]

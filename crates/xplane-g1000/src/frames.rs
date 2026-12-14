@@ -5,7 +5,7 @@
 //! with `XPLANE_PATH` set to the simulator folder writes one
 //! `<name>-<width>x<height>.bgra` file per frame (top-down blue, green, red,
 //! alpha) into `G1000_FRAME_DIR`. Two runs agree when the files are equal.
-use crate::{Layer, Page, ProFont, widgets::Renderer};
+use crate::{Page, ProFont, widgets::Renderer};
 use std::{path::PathBuf, time::Duration};
 
 fn save(name: &str, page: &Page) {
@@ -110,6 +110,7 @@ fn da40_aircraft_frames() {
 #[ignore = "needs XPLANE_PATH and G1000_FRAME_DIR"]
 fn c182_aircraft_frames() {
     use crate::{
+        Layer,
         c182::{self, Input, Strip},
         widgets::InstrumentFont,
     };
