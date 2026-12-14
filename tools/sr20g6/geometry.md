@@ -1,0 +1,180 @@
+# Exterior model
+
+This is a local X-Plane conversion for simulation. `geometry.py` reads the staged
+`objects/SR22_exterior.obj` and its stock paint. It checks both SHA-256 hashes
+before applying the draw ranges and UV coordinates for this export. Keep the
+generated aircraft private. The source tree contains no Laminar geometry.
+
+## Dimensions
+
+[Cirrus SR20 POH 11934-005 Reissue A, Figure 1-1 and p. 1-7](https://atlasaviation.com/wp-content/uploads/2025/09/Cirrus-SR-20-G6-POH.pdf#page=16)
+gives the exterior envelope and the standard Hartzell three-blade propeller.
+These measurements use model coordinates with neutral flight controls. The
+rudder hinge has a fixed cant even at zero deflection.
+
+| Measurement | Donor mesh | Converted mesh | POH |
+| --- | ---: | ---: | ---: |
+| Spinner to rudder | 8.122 m | 7.925 m | 26.0 ft |
+| Span including tip lights | 11.488 m | 11.674 m | 38.3 ft |
+| Blade swept diameter at low pitch | 78.4 in | 74.0 in | 74.0 in |
+
+The gear follows the [Cirrus AMM 12137-002, chapter 6-00, p. 3](https://www.scribd.com/document/600081303/AMM-RA1).
+Wheelbase is measured between the nose and main axles with the caster straight.
+Track is measured between main wheel centers at the donor's 100 mm suspension
+animation key. The spring legs flex laterally as they unload. Both dimensions
+agree with the ACF geometry at this reference.
+
+| Measurement | Converted mesh | AMM |
+| --- | ---: | ---: |
+| Wheelbase | 2.212848 m | 7.26 ft |
+| Main wheel track | 2.773680 m | 9.10 ft |
+
+The dimensional changes are modeled fits. The POH does not specify the cowl
+sections or propeller blade planform. For proportion checks see the side views
+of [2019 G6 N128WC, p. 6](https://aircraftdealer.com/dealers/l/lonemountainaircraft/86512/N128WC-Spec-Sheet.pdf#page=6).
+The donor's two inlet openings and lower-cowl exhaust outlets remain, consistent
+with [the POH systems description](https://atlasaviation.com/wp-content/uploads/2025/09/Cirrus-SR-20-G6-POH.pdf#page=263).
+There is no new under-cowl engine mesh.
+
+## How it moves
+
+- The cowl shortens 196.85 mm forward of the firewall. Both spinner origins
+  follow it, including the spinner visible with the simulator prop disc. A cubic
+  blend `3t² − 2t³` keeps the aft edge and the front inlet geometry smooth.
+- Each outer wing gains 92.93 mm beyond its aileron. The visual tip
+  extension follows the [flight model](airframe.md) at 5.5°. Quarter-chord
+  cuts on the retained contours give approximately 5.28° inboard and 5.58°
+  outboard. The hinge locations follow those local contours. Navigation, strobe and landing light origins follow their housings.
+  Normals use the inverse transpose of the local deformation.
+- The blade roots stay fixed inside 190 mm radius. The rest of each blade
+  contracts linearly to 939.8 mm radius. The three high-detail blades pitch
+  about separate axes using `sim/flightmodel2/engines/prop_pitch_deg[0]`.
+  The simulator's effective aerodynamic stops are 6.5° and 23.1°. The
+  animation reads those endpoints directly from the airframe settings.
+  Each blade starts at its mesh fine-pitch orientation, rotates linearly by
+  16.6° through the interval and holds at either end. That travel matches
+  the 13.4° to 30° mechanical range in [FAA TCDS A00009CH, §I, item 4](https://takeflightsandiego.com/assets/documents/Cirrus%20TCDS%20All%20Models.pdf#page=2).
+  The simulated pitch datum reflects the X-Plane aerodynamic calibration.
+  The donor blade shape and socket centers approximate the metal Hartzell.
+- Main flap skin rotation now follows actual flap degrees one-for-one up to
+  32°. The original auxiliary linkages, doors and wheel rotation remain.
+- The wheel centers derive from the physical ACF leg lengths, angles and
+  mounts. Subtract the exterior attachment offset to obtain OBJ coordinates.
+  Preserve the stock upper leg sockets and redirect the lower ends toward
+  their new axles. Relative to the donor mesh, each main wheel moves 155.3 mm
+  aft and about 7.8 mm inboard. The nose wheel moves 30.6 mm aft.
+  The main fairings, wheel spin pivots and landing gear attributes move together.
+  The nose fairing tapers 55 mm farther aft ahead of the tire for prop clearance.
+  The nose strut retains its suspension rotation and steering. At 10 mm
+  intervals the model cancels the fore/aft axle displacement caused by
+  the rotating strut, including a 43.7 mm correction at 100 mm deflection.
+  The socket and fairing shapes are visual fits.
+- Two raised SR20 G6 emblems and paint over the former TKS cap footprints
+  conform to the existing skin. The TKS filler draw call is removed. The stock
+  registration and paint remain. Alternate SR22 liveries are excluded.
+
+## Parked inspection
+
+Park the simulated aircraft, turn the ignition off, wait for the propeller
+to stop and leave X-Plane unpaused. A successful inspection click opens
+**Walkaround** with the result. Use a movable 3-D cockpit viewpoint with
+cockpit interaction enabled. Some outside camera modes do not support
+cockpit clicks. In those views the same checks are available in the
+Walkaround window.
+
+| Where to click | Result in Walkaround |
+| --- | --- |
+| Oil door on the upper right cowling | Read the oil quantity. Click again to reseat the dipstick. |
+| Underside of either wing, just outboard of the main gear | Check the corresponding collector sample. |
+| About 0.6 m farther outboard under the same wing | Check the wing tank sample. |
+| Lower cowling just left of center ahead of the firewall | Start the three-second gascolator sample. |
+| Left pitot probe, from below or from the side | Inspect air data, stall sensor, tire and brake failure indications. |
+
+The donor carries a painted access door on the left. The G6 has its oil
+access on the upper right, as described in
+[POH 7-36](https://atlasaviation.com/wp-content/uploads/2025/09/Cirrus-SR-20-G6-POH.pdf#page=262)
+and [8-15](https://atlasaviation.com/wp-content/uploads/2025/09/Cirrus-SR-20-G6-POH.pdf#page=337).
+`inspection.py` exchanges two small patches of the existing paint by
+projecting each onto the converted cowl skin on the opposite side. The
+door outline and latches remain painted details. The window shows the
+dipstick state and oil reading.
+
+[POH 4-7 and 4-8](https://atlasaviation.com/wp-content/uploads/2025/09/Cirrus-SR-20-G6-POH.pdf#page=137)
+identify the two underside drains per wing and the left pitot probe.
+[Figure 7-8](https://atlasaviation.com/wp-content/uploads/2025/09/Cirrus-SR-20-G6-POH.pdf#page=267)
+and [8-17](https://atlasaviation.com/wp-content/uploads/2025/09/Cirrus-SR-20-G6-POH.pdf#page=339)
+identify the five sample sources. The drain click areas are approximate
+simulator controls. The handbook does not give exact valve coordinates.
+There are no new holes in the wing or cowling.
+
+Following [Laminar's manipulator documentation](https://developer.x-plane.com/article/manipulators/),
+the invisible click surfaces belong to the cockpit object, which shares the
+exterior object's origin. They are hidden when the plugin's parked signal is
+off. The dedicated `sr20g6/field/check_*` commands open the window. The
+original sample and dipstick commands preserve window visibility.
+
+## Checks and remaining differences
+
+Set `SR20_STOCK_ACF` to the stock ACF path and run
+`python -m unittest discover -s tools/sr20g6/tests -p test_geometry.py -v`.
+Run the same command with `test_inspection.py` to check the hatch projection,
+both paint patches, object tables and the eight inspection click surfaces.
+These tests do not verify live mouse or VR picking.
+The optional installed-aircraft test operates on a temporary copy. It checks
+the draw bounds and counts, both spinner positions, the blade radii, span,
+wheelbase and nominal track. A separating-plane check requires more than
+20 mm clearance across the blade pitch range and caster angles up to 90°
+at 16 nose strut deflections from 0 to 150 mm. These are mesh
+tests. Verify prop disc transitions, tire contact, panel visibility, emblem
+shading and control motion in the simulator.
+
+In the parked 1.13 trial at 2,552 lb, X-Plane reported 2.212848 m
+uncompressed wheelbase and 2.773680 m track. The nose tire deflected
+39 mm and the main tires 58 and 57 mm. All three wheels made contact.
+The original wing and tail contours, leading-edge finish, secondary linkage
+motion and fine hardware details remain approximations.
+
+### Parked height estimate
+
+The highest point is **2.707 m (8.88 ft)** above the mean main-wheel contact
+level, about 6 mm below the POH's 8.9 ft figure. This is an estimate based on
+the stationary KCDW runway 22 sample in `SR20FE_113/park/parked.json`.
+The simulator recorded a pitch of −1.028821° and three loaded tires.
+
+With the rudder centered, the highest projected exterior vertex is on the
+rudder, at OBJ coordinates Y 2.633521 m and Z 4.634366 m. That includes
+the fixed 20.691799° hinge cant. Apply the exterior attachment offsets,
+then pitch the airframe. The tip sits 1.522786 m above the model origin.
+For each wheel, project the uncompressed axle from the ACF leg geometry,
+subtract the tire radius and add the recorded vertical deflection.
+
+The nose contact gives 2.694 m. A plane through all three contacts extended
+back to the tail gives 2.734 m. This spread exceeds the nominal 6 mm
+difference. The trace lacks runway grade under the tail and fuselage roll.
+The estimate assumes zero roll and cannot establish millimeter accuracy
+or directly measure ground clearance beneath the rudder.
+
+Run `python -m doctest tools/sr20g6/geometry.md` to reproduce the arithmetic.
+The ACF inputs are in feet, with positive Z aft. The mesh coordinates and
+logged deflections are in meters.
+
+```pycon
+>>> from math import cos, radians, sin
+>>> pitch = radians(-1.0288211)
+>>> def project(y, z):
+...     return y*cos(pitch) - z*sin(pitch), z*cos(pitch) + y*sin(pitch)
+>>> tip, tail_z = project(2.633521 - 1.2, 4.634366 + 0.35)
+>>> def contact(y, z, length, rake, forward, radius, compression):
+...     axle_y = y - length*cos(radians(rake))
+...     axle_z = z - forward*length*sin(radians(rake))
+...     h, station = project(0.3048*axle_y, 0.3048*axle_z)
+...     return h - 0.3048*radius + compression, station
+>>> nose, nose_z = contact(-0.96, -3.215222932, 3.28083992, 45, 1, 0.59, 0.03871581)
+>>> main, main_z = contact(-0.93, 1.724872912, 3.2, 37, 0, 0.62, (0.05761181+0.05734357)/2)
+>>> plane = main + (tail_z-main_z)*(main-nose)/(main_z-nose_z)
+>>> [round(tip-level, 3) for level in (main, nose, plane)]
+[2.707, 2.694, 2.734]
+>>> round((tip-main)/0.3048, 2)
+8.88
+
+```

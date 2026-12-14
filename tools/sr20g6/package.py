@@ -1,0 +1,148 @@
+"""Build a local aircraft from a known Laminar donor, with no vendor files in git."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+# The plugin and its models, recorded with the tools in the build manifest.
+CRATES = ("crates/sr20g6-core", "plugins/sr20g6-field")
+NAME = "SR20 G6 Field Edition"
+ACF = "SR20_G6.acf"
+PLUGIN = Path("plugins/SR20Field/64/win.xpl")
+DONOR_HASH = "31093ea62ab7276135b71bc2c539a55da9f814401b89752ee7b1f9f1667e08c1"
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def installed_guide(doc):
+    """Keep the installed manual self-contained when build tools stay in the repository."""
+    def source(match):
+        name, target = match.groups()
+        location = "tools/" + target[3:] if target.startswith("../") else "tools/sr20g6/" + target
+        return f"{name} (repository file `{location}`)"
+    return re.sub(r"\[([^\]]+)\]\((\.\./flight-test-harness/README\.md|tests/contract\.py|forward_fixture\.py|forces/audit_response\.py)(?:#[^)]*)?\)",
+                  source, doc.read_text(encoding="utf8"))
+
+
+def stock_files():
+    yield "Cirrus SR22.acf", ACF
+    for suffix in ("_vrconfig.txt", "_icon11.png", "_icon11_thumb.png"):
+        yield "Cirrus SR22" + suffix, "SR20_G6" + suffix
+    yield "fmod/Cirrus SR22.snd", "fmod/SR20_G6.snd"
+    for name in (
+        "SR22_cockpit.obj", "fmod/GUIDS.txt", "fmod/Master Bank.bank",
+        "plugins/xlua/init.lua", "plugins/xlua/win_x64/xlua.xpl",
+        "plugins/xlua/scripts/SR22.systems/SR22.systems.lua",
+    ):
+        yield name, name
+
+
+def duplicate(xp, dest):
+    donor = xp / "Aircraft/Laminar Research/Cirrus SR22"
+    if digest(donor / "Cirrus SR22.acf") != DONOR_HASH:
+        raise ValueError("Unrecognized SR22 donor. Verify this X-Plane build before converting.")
+    if dest.is_relative_to((xp / "Aircraft").resolve()):
+        raise ValueError("Stage outside Aircraft so incomplete packages cannot be scanned.")
+    dest.mkdir(parents=True, exist_ok=False)
+    files = dict(stock_files())
+    for folder, extensions in (("objects", (".png", ".obj")), ("cockpit_3d", (".png", ""))):
+        for src in (donor / folder).rglob("*"):
+            if src.is_file() and src.suffix.lower() in extensions:
+                rel = src.relative_to(donor).as_posix()
+                if "efm" not in rel.lower() and not src.name.startswith("."):
+                    files[rel] = rel
+    inputs = {}
+    for src, target in files.items():
+        source = donor / src
+        if not source.resolve().is_relative_to(donor.resolve()):
+            raise ValueError(f"External source link: {src}")
+        path = dest / target
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, path)
+        inputs[src] = digest(path)
+    return inputs
+
+
+def identity(file):
+    new = {
+        "acf/_name": "Cirrus SR20 G6 Field Edition",
+        "acf/_ICAO": "SR20",
+        "acf/_descrip": "SR20 G6 | 215 hp IO-390 | 56 US gal usable | Plugins > SR20 G6 for condition and POH references. Simulation only.",
+        "acf/_studio": "Field Edition (local SR22 conversion)",
+    }
+    rows = file.read_bytes().splitlines(keepends=True)
+    for i, row in enumerate(rows):
+        parts = row.split(maxsplit=2)
+        if len(parts) > 1 and parts[0] == b"P":
+            key = parts[1].decode("ascii")
+            if key in new:
+                eol = row[len(row.rstrip(b"\r\n")):]
+                rows[i] = f"P {key} {new.pop(key)}".encode("ascii") + eol
+    if new:
+        raise ValueError(f"Donor lacks {list(new)}")
+    file.write_bytes(b"".join(rows))
+
+
+def verify(xp, path):
+    assert list(path.rglob("*.acf")) == [path / ACF]
+    assert not any("efm" in f.name.lower() for f in path.rglob("*"))
+    for row in (path / ACF).read_bytes().splitlines():
+        if b"/_v10_att_file_stl " in row or b"/_afl_file_" in row:
+            cells = row.split(maxsplit=2)
+            if len(cells) == 3:
+                name = cells[2].decode("ascii").strip()
+                directory = xp / "Airfoils" if name.endswith(".afl") else path / "objects"
+                if not (directory / name).is_file() and not (path / "Airfoils" / name).is_file():
+                    raise FileNotFoundError(name)
+    for name in ("fmod/SR20_G6.snd", "plugins/xlua/win_x64/xlua.xpl", "SR20_G6_vrconfig.txt"):
+        if not (path / name).is_file():
+            raise FileNotFoundError(name)
+
+
+def build(xp, path, plugin, baseline=False):
+    import airframe
+    import polars
+    inputs = duplicate(xp, path)
+    identity(path / ACF)
+    airframe.convert(path)
+    library = polars.convert(xp, path, reduction=.075, advance_deg=.8)
+    if not baseline:
+        import avionics
+        import caps
+        import geometry
+        import inspection
+        avionics.convert(path)
+        caps.convert(path)
+        geometry.convert(path)
+        inspection.convert(path)
+        (path / PLUGIN).parent.mkdir(parents=True)
+        shutil.copyfile(plugin, path / PLUGIN)
+        for doc in HERE.glob("*.md"):
+            (path / doc.name).write_text(installed_guide(doc), encoding="utf8", newline="\n")
+        shutil.copytree(HERE / "poh", path / "poh", ignore=shutil.ignore_patterns("__pycache__"))
+    verify(xp, path)
+    outputs = {f.relative_to(path).as_posix(): digest(f) for f in path.rglob("*") if f.is_file()}
+    code = {p.relative_to(HERE).as_posix(): digest(p) for p in HERE.rglob("*")
+            if p.is_file() and p.suffix in {".py", ".ps1", ".csv", ".xps", ".lua"}}
+    code.update({p.relative_to(ROOT).as_posix(): digest(p) for crate in CRATES for p in (ROOT / crate).rglob("*")
+                 if p.is_file() and p.suffix in {".rs", ".toml"}})
+    manifest = dict(baseline=baseline, stock=inputs, library=library, files=outputs, source=code)
+    (path / "field-build.json").write_text(json.dumps(manifest, indent=2), encoding="utf8")
+    print(f"Verified {len(outputs)} files in {path}\nACF SHA-256 {outputs[ACF]}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("xp", type=Path)
+    parser.add_argument("stage", type=Path, help="New folder outside Aircraft")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--plugin", type=Path)
+    mode.add_argument("--baseline", action="store_true", help="Physical ACF only for development trials")
+    args = parser.parse_args()
+    build(args.xp.resolve(), args.stage.resolve(), args.plugin, args.baseline)

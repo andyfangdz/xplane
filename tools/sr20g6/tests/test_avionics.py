@@ -1,0 +1,183 @@
+"""Exercise instrument markings, OBJ8 geometry and optional donor XLua."""
+
+from hashlib import sha256
+from math import hypot
+import os
+from pathlib import Path
+import re
+from shutil import copyfile
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+from PIL import Image
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import avionics as panel
+
+
+def _hit(eye, point, triangles):
+    """Distance along an eye-to-button ray, with 1 at the button itself."""
+    def sub(a, b):
+        return tuple(x-y for x, y in zip(a, b))
+
+    def det(a, b, c):
+        return sum(a[i]*(b[i-2]*c[i-1]-b[i-1]*c[i-2]) for i in range(3))
+
+    nearest = float("inf")
+    ray = sub(point, eye)
+    for a, b, c in triangles:
+        u, v, offset = sub(b, a), sub(c, a), sub(eye, a)
+        d = det(u, v, ray)
+        if abs(d) < 1e-9:
+            continue
+        x, y = det(offset, v, ray)/d, det(u, offset, ray)/d
+        t = -det(u, v, offset)/d
+        if x >= -1e-9 and y >= -1e-9 and x+y <= 1+1e-9 and t > 0:
+            nearest = min(nearest, t)
+    return nearest
+
+
+class Instruments(unittest.TestCase):
+    def _disconnect_hits(self, obj, indices):
+        vertices = [tuple(float(k)*1000 for k in r.split()[1:4])
+                    for r in obj.splitlines() if r.startswith("VT\t")]
+
+        def triangles(first, count):
+            return [tuple(vertices[k] for k in indices[i:i+3])
+                    for i in range(first, first+count, 3)]
+
+        # ACF pilot eye (-.82,2.05,.82 ft) in each moving grip frame,
+        # millimeters. Neutral pitch and roll positions 0, -1 and +1.
+        for start, center, eyes in (
+            (4914, (7,143,208), ((26,472,741), (309,359,741), (-267,391,741))),
+            (4788, (-2,145,211), ((-310,793,745), (128,841,745), (-665,532,745))),
+        ):
+            first, count = re.search(
+                rf"TRIS\s+{start} 126\s+ATTR_manip_command\s+hand\s+"
+                r"sim/autopilot/ap_disc_trim_interrupt[^\n]*\s+TRIS\s+(\d+) (\d+)", obj).groups()
+            button = triangles(int(first), int(count))
+            hull = triangles(start, 126)
+            x, y, z = center
+            for eye in eyes:
+                for dx in range(-3,4):
+                    for dz in range(-3,4):
+                        target = x+dx, y, z+dz
+                        self.assertLess(_hit(eye, target, button), min(1, _hit(eye, target, hull)))
+
+    def test_instrument_fields(self):
+        other = b"I\r\n1200 Version\r\nACF\r\nP acf/_num_cylinders 4\r\n"
+        rows = b"".join(f"P acf/_{key} 1\r\n".encode() for key in panel.LIMITS)
+        result = panel._instrument_fields(other + rows)
+        self.assertTrue(result.startswith(other))
+        self.assertEqual(result.count(b"\r\n"), (other + rows).count(b"\r\n"))
+        self.assertEqual(result, panel._instrument_fields(result))
+        values = {key: float(value) for _, key, value in
+                  (row.split() for row in result[len(other):].decode().splitlines())}
+        for key, target in (("Vfe1_kts", 150), ("Vfem_kts", 110), ("Vbg_kts", 100),
+                            ("Vx_kts", 81), ("Vy_kts", 96), ("red_hi_pwr", 215),
+                            ("red_lo_oilP", 25), ("green_lo_oilP", 55),
+                            ("green_hi_oilP", 95), ("red_hi_oilP", 115),
+                            ("green_hi_CHT", 435), ("red_hi_CHT", 465),
+                            ("red_hi_oilT", 235), ("green_hi_FF", 21)):
+            self.assertEqual(values["acf/_" + key], target)
+        for malformed in (other, rows + rows, rows.replace(b" 1\r", b" invalid\r")):
+            with self.assertRaises(ValueError):
+                panel._instrument_fields(malformed)
+
+    def test_standby(self):
+        im = Image.new("RGBA", (86, 1024), (8, 9, 10, 11))
+        panel._standby(im)
+        clear = (255, 255, 255, 0)
+        white = (255, 255, 255, 255)
+        green = (121, 229, 95, 255)
+        yellow = (232, 219, 16, 255)
+        red = (255, 0, 0, 255)
+        for kts, left, right in ((61, clear, clear), (63, white, clear),
+                                 (70, white, clear), (72, white, green),
+                                 (109, white, green), (111, green, green),
+                                 (163, green, green), (165, yellow, yellow),
+                                 (200, yellow, yellow), (202, red, red)):
+            y = round(1014 + (kts - 30) * (216 - 1014) / (220 - 30))
+            self.assertEqual(im.getpixel((3, y)), left)
+            self.assertEqual(im.getpixel((9, y)), right)
+            self.assertEqual(im.getpixel((15, y)), (8, 9, 10, 11))
+
+    def test_native_rheostats(self):
+        text = "ATTR_cockpit_device G1000_PFD1 4 -1 1\nATTR_cockpit_device G1000_MFD 1 -1 1\n"
+        self.assertEqual(panel._displays(text), "ATTR_cockpit_device G1000_PFD1 6 1 1\n"
+                         "ATTR_cockpit_device G1000_MFD 3 1 1\n")
+        with self.assertRaises(ValueError):
+            panel._displays(text.splitlines()[0])
+
+    def test_obj8_inserts(self):
+        stub = "POINT_COUNTS 0 0 0 1\n\nIDX 0\n\nTRIS 0 0\n"
+        result = panel._covers(stub).splitlines()
+        verts = [list(map(float, line.split()[1:])) for line in result if line.startswith("VT")]
+        indices = [int(line.split()[1]) for line in result if line.startswith("IDX")][1:]
+        self.assertEqual(result[0].split()[1:], [str(len(verts)), "0", "0", str(1 + len(indices))])
+        self.assertEqual(len(indices) % 3, 0)
+        for x, y, z, nx, ny, nz, u, v in verts:
+            self.assertAlmostEqual(hypot(nx, ny, nz), 1, places=6)
+            self.assertTrue(-.325 <= x <= -.310 or -.290 <= x <= -.213)
+            self.assertTrue(1.47 < y < 1.48 and -.88 < z < -.84)
+            self.assertTrue(0 < u < 1 and 0 < v < 1)
+        for i in range(0, len(indices), 3):
+            a, b, c = (verts[k] for k in indices[i:i+3])
+            # Clockwise when viewed from above. Also rejects degenerate triangles.
+            self.assertGreater((b[0]-a[0])*(c[2]-a[2]) - (c[0]-a[0])*(b[2]-a[2]), 0)
+
+    @unittest.skipUnless(os.getenv("SR20_STOCK_ACF"), "Set SR20_STOCK_ACF to test a local donor")
+    def test_local_donor(self):
+        donor = Path(os.environ["SR20_STOCK_ACF"])
+        with TemporaryDirectory() as temp:
+            package = Path(temp)
+            for relative in (*panel._STOCK, "plugins/xlua/init.lua"):
+                dst = package / relative
+                dst.parent.mkdir(exist_ok=True, parents=True)
+                copyfile(donor.parent / relative, dst)
+            copyfile(donor, package / "SR20_G6.acf")
+            panel.convert(package)
+            for rel, digest in panel._STOCK.items():
+                self.assertNotEqual(sha256((package / rel).read_bytes()).hexdigest(), digest)
+            for rel in (panel._COCKPIT, panel._PANEL, panel._CONSOLE):
+                obj = (package / rel).read_text(encoding="latin1")
+                self.assertEqual(obj.count("ANIM_begin"), obj.count("ANIM_end"))
+                self.assertNotIn("tks_", obj)
+                self.assertNotIn("switch/ice_", obj)
+                nv, ni = map(int, re.search(r"POINT_COUNTS\s+(\d+)\s+0\s+0\s+(\d+)", obj).groups())
+                self.assertEqual(obj.count("\nVT\t"), nv)
+                indices = [int(v) for line in obj.splitlines() if line.startswith("IDX")
+                           for v in line.split()[1:]]
+                self.assertEqual(len(indices), ni)
+                self.assertTrue(all(0 <= v < nv for v in indices))
+                for start, length in re.findall(r"\bTRIS\s+(\d+)\s+(\d+)", obj):
+                    self.assertLessEqual(int(start)+int(length), ni)
+                    self.assertEqual(int(length) % 3, 0)
+                if rel == panel._COCKPIT:
+                    self._disconnect_hits(obj, indices)
+                    for cmd in ("autopilot/ap_disc_trim_interrupt", "flight_controls/pitch_trim_up_elec",
+                                "flight_controls/pitch_trim_down_elec", "flight_controls/aileron_trim_left",
+                                "flight_controls/aileron_trim_right"):
+                        self.assertEqual(obj.count("sim/"+cmd+"\t"), 2)
+                    for cmd in ("sim/ice/alternate_static_port", "sim/autopilot/take_off_go_around",
+                                "sim/flight_controls/door_toggle_3", "sr20g6/field/fuel_release"):
+                        self.assertEqual(obj.count(cmd+"\t"), 1)
+                elif rel == panel._CONSOLE:
+                    self.assertIn("sr20g6/field/fuel_guard_open", obj)
+                else:
+                    self.assertIn("sim/cockpit2/switches/alternate_static_air_ratio", obj)
+                if rel != panel._PANEL:
+                    anim = obj.split("laminar/sr22/switch/boost_pump\n")[1].split("ANIM_rotate_end")[0]
+                    self.assertEqual(anim.count("ANIM_rotate_key"), 2)
+            lua = (package / panel._LUA).read_text(encoding="latin1")
+            self.assertNotIn("simDR_tks_", lua)
+            self.assertNotIn("boost_pump_prime", lua)
+            if interpreter := os.getenv("SR20_LUA51"):
+                test = Path(__file__).with_name("avionics.lua").resolve()
+                subprocess.run([interpreter, test], cwd=package, check=True, timeout=10)
+
+
+if __name__ == "__main__":
+    unittest.main()
