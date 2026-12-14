@@ -2,7 +2,7 @@
 mod canvas;
 use crate::widgets::egui;
 use crate::widgets::{
-    BarGauge, DialTicks, GaugePointer, LinearScale, RadialGauge, TemperatureColumn,
+    BarGauge, BarStyle, CylinderBars, DialTicks, GaugePointer, LinearScale, RadialGauge, ScaleRail,
 };
 pub use canvas::{Atlas, BG, Canvas, RED, WHITE, YELLOW};
 use canvas::{BLACK, CYAN, GREEN, GREY};
@@ -160,6 +160,7 @@ fn dial(
         start_degrees: 150.,
         sweep_degrees: 230.,
         bands,
+        band_width: 3.,
         tick_intervals: ((hi - lo) / (step as f32 / 5.)) as u16,
         needle_inset: 2.,
         value,
@@ -206,6 +207,7 @@ fn dual(c: &mut Canvas, s: &Sample, x: f32, oil: bool) {
             start_degrees: a,
             sweep_degrees: sweep,
             bands,
+            band_width: 3.,
             tick_intervals: 5,
             needle_inset: 3.,
             value: s.sensors.then_some(v),
@@ -252,6 +254,7 @@ fn rail(
         },
         bands,
         frame_color: GREY,
+        style: BarStyle::RAIL,
     };
     let ink = bands
         .iter()
@@ -277,6 +280,7 @@ fn fuel_dial(c: &mut Canvas, x: f32, side: &str, g: f32, valid: bool) {
         start_degrees: 150.,
         sweep_degrees: 230.,
         bands: TANK,
+        band_width: 3.,
         tick_intervals: 0,
         needle_inset: 2.,
         value: valid.then_some(g),
@@ -454,6 +458,20 @@ fn chart(c: &mut Canvas, s: &Sample, lean: &Lean, egt: bool) {
         positions: [bottom, top],
     };
     let height = |v| scale.position(v);
+    let rail = ScaleRail {
+        x: 571.,
+        scale,
+        color: WHITE,
+        width: 1.,
+        bands: if egt { &[] } else { CHT },
+        band: [1., 6.],
+    };
+    let bars = CylinderBars {
+        first: 616.,
+        pitch: 38.,
+        width: 26.,
+        scale,
+    };
     if c.base {
         c.text(
             520.,
@@ -463,15 +481,10 @@ fn chart(c: &mut Canvas, s: &Sample, lean: &Lean, egt: bool) {
             WHITE,
             0,
         );
-        c.line([571., top], [571., bottom], WHITE, 1.);
-        if !egt {
-            for &(l, h, col) in CHT {
-                c.rect(572., height(h), 6., height(l) - height(h), col);
-            }
-        }
+        rail.paint(c);
         for i in 0..4 {
             c.text(
-                616. + i as f32 * 38.,
+                bars.center(i),
                 bottom + 12.,
                 (i + 1).to_string(),
                 14,
@@ -488,11 +501,11 @@ fn chart(c: &mut Canvas, s: &Sample, lean: &Lean, egt: bool) {
     for (v, y) in ticks {
         c.text(567., y, num(v, 0), 16, WHITE, 2);
     }
-    c.segments(ticks.map(|(_, y)| [[571., y], [584., y]]), WHITE, 1.);
+    rail.ticks(c, ticks.map(|(v, _)| v), 13., 1.);
     let all = lean.peaked.iter().all(|v| *v);
     for i in 0..4 {
         let v = if egt { s.egt[i] } else { s.cht[i] };
-        let x = 616. + i as f32 * 38.;
+        let x = bars.center(i);
         let label = top - 14. - (i % 2) as f32 * 24.;
         let col = if !egt && v > 500. {
             RED
@@ -514,14 +527,7 @@ fn chart(c: &mut Canvas, s: &Sample, lean: &Lean, egt: bool) {
         if !s.sensors {
             continue;
         }
-        TemperatureColumn {
-            x,
-            scale,
-            leader_top: label + 13.,
-            leader_color: GREY,
-            width: 26.,
-        }
-        .paint(
+        bars.column(i, label + 13., GREY).paint(
             c,
             v,
             col,

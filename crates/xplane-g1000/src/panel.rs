@@ -568,6 +568,7 @@ mod tests {
                         start_degrees: 0.,
                         sweep_degrees: -90.,
                         bands: &[(10., 80., 0xff00ff00)],
+                        band_width: 3.,
                         tick_intervals: 5,
                         needle_inset: 2.,
                         value,

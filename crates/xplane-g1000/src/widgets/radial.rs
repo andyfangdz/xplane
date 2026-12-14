@@ -53,6 +53,8 @@ pub struct RadialGauge<'a> {
     pub sweep_degrees: f32,
     /// Ordered (low, high, ARGB) operating ranges.
     pub bands: &'a [(f32, f32, u32)],
+    /// Thickness of the bands. Their outer edge stays 1.5 texels outside the radius.
+    pub band_width: f32,
     /// Equal intervals with a major tick every fifth interval. Zero omits graduations.
     pub tick_intervals: u16,
     /// Distance between the tip and the radius of the colored bands.
@@ -95,6 +97,10 @@ impl RadialGauge<'_> {
             && self.sweep_degrees.is_finite()
             && self.sweep_degrees != 0.
     }
+    /// Radius of the middle of the bands.
+    fn band_radius(&self) -> f32 {
+        self.radius + 1.5 - self.band_width / 2.
+    }
     fn needle(&self, draw: &InstrumentPainter, center: [f32; 2], color: u32) {
         if let Some(value) = self.value.filter(|v| v.is_finite()) {
             let length = self.radius - self.needle_inset;
@@ -135,11 +141,11 @@ impl RadialGauge<'_> {
             if hi > lo {
                 draw.arc(
                     center,
-                    self.radius,
+                    self.band_radius(),
                     angle(lo),
                     angle(hi) - angle(lo),
                     ink,
-                    3.,
+                    self.band_width,
                 );
             }
         }
@@ -168,11 +174,11 @@ impl RadialGauge<'_> {
             if hi > lo {
                 draw.arc(
                     center,
-                    self.radius,
+                    self.band_radius(),
                     self.start_degrees + lo * self.sweep_degrees,
                     (hi - lo) * self.sweep_degrees,
                     color,
-                    3.,
+                    self.band_width,
                 );
             }
         }
@@ -185,6 +191,101 @@ impl RadialGauge<'_> {
                 DialRay::clockwise(center, angle).tick(self.radius + 2., inner.max(0.))
             });
             draw.segments(ticks, u32::MAX, 1.);
+        }
+    }
+}
+
+/// A banded arc inside a rim with a triangular pointer on its inner side, as on a
+/// percent power indicator. Angles start at three o'clock and increase clockwise.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ArcGauge<'a> {
+    pub center: [f32; 2],
+    /// Radius of the middle of the bands, and their thickness.
+    pub band: [f32; 2],
+    pub range: [f32; 2],
+    pub start_degrees: f32,
+    pub sweep_degrees: f32,
+    /// Ordered (low, high, ARGB) operating ranges.
+    pub bands: &'a [(f32, f32, u32)],
+    /// Radius of the middle of the rim, and its thickness.
+    pub rim: [f32; 2],
+    pub rim_color: u32,
+    /// Radius the rim turns in to at both ends of the scale. The rim's own radius
+    /// leaves the ends open.
+    pub foot: f32,
+    /// Radius of the pointer's tip, radius of its base and its half width.
+    pub pointer: [f32; 3],
+}
+impl ArcGauge<'_> {
+    fn valid(&self) -> bool {
+        let span = self.range[1] - self.range[0];
+        span > 0.
+            && span.is_finite()
+            && self.band[0] > 0.
+            && self.band[0].is_finite()
+            && self.start_degrees.is_finite()
+            && self.sweep_degrees.is_finite()
+            && self.sweep_degrees != 0.
+    }
+    /// Direction of a reading. Readings beyond the scale stop at its ends.
+    pub fn degrees(&self, value: f32) -> f32 {
+        let fraction = ((value - self.range[0]) / (self.range[1] - self.range[0])).clamp(0., 1.);
+        self.start_degrees + self.sweep_degrees * fraction
+    }
+    /// Corners of the pointer for a reading: tip, then the two ends of its base.
+    pub fn pointer_vertices(&self, value: f32) -> [[f32; 2]; 3] {
+        let ray = DialRay::clockwise(self.center, self.degrees(value));
+        let [tip, base, half_width] = self.pointer;
+        let [x, y] = ray.point(base);
+        let [dx, dy] = ray.direction;
+        [
+            ray.point(tip),
+            [x - half_width * dy, y + half_width * dx],
+            [x + half_width * dy, y - half_width * dx],
+        ]
+    }
+    /// The bands and the rim on the background, the pointer on the indication layer.
+    pub fn paint(&self, draw: &InstrumentPainter, layer: Layer, value: Option<(f32, u32)>) {
+        if !self.valid() {
+            return;
+        }
+        if layer == Layer::Indications {
+            if let Some((value, color)) = value.filter(|(v, _)| v.is_finite()) {
+                draw.tri(self.pointer_vertices(value), color);
+            }
+            return;
+        }
+        for &(lo, hi, color) in self.bands {
+            if hi > lo {
+                let start = self.degrees(lo);
+                draw.arc(
+                    self.center,
+                    self.band[0],
+                    start,
+                    self.degrees(hi) - start,
+                    color,
+                    self.band[1],
+                );
+            }
+        }
+        let [radius, width] = self.rim;
+        draw.arc(
+            self.center,
+            radius,
+            self.start_degrees,
+            self.sweep_degrees,
+            self.rim_color,
+            width,
+        );
+        if self.foot != radius {
+            draw.segments(
+                [0., self.sweep_degrees].map(|turn| {
+                    DialRay::clockwise(self.center, self.start_degrees + turn)
+                        .tick(radius + width / 2., self.foot)
+                }),
+                self.rim_color,
+                width,
+            );
         }
     }
 }

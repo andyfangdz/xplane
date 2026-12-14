@@ -26,6 +26,9 @@ mod page;
 #[cfg(windows)]
 mod panel;
 
+#[cfg(all(test, windows))]
+mod frames;
+
 #[cfg(windows)]
 pub use display::{Display, DisplayTarget};
 #[cfg(windows)]
