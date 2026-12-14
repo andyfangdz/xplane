@@ -1,0 +1,8 @@
+[package]
+name = "sr20g6-core"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license.workspace = true
+description = "Independent Cirrus SR20 G6 engine, electrical, loading and display models"

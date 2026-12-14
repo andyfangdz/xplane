@@ -40,6 +40,11 @@ $plugins = @{
         Artifact = "poweroff180_attitude.dll"
         HarnessOnly = $true
     }
+    "sr20g6-field" = @{
+        Package = "sr20g6-field"
+        Artifact = "sr20g6_field.dll"
+        AircraftPackage = "tools/sr20g6/install.ps1"
+    }
 }
 
 if (-not $plugins.ContainsKey($Plugin)) {
@@ -86,6 +91,10 @@ if ($pluginSpec.AircraftInstaller) {
     & $Python (Join-Path $workspace $pluginSpec.AircraftInstaller) --xplane $xplane --binary $artifact
     if ($LASTEXITCODE -ne 0) { throw "Shuttle aircraft installation failed" }
     return
+}
+
+if ($pluginSpec.AircraftPackage) {
+    throw "Use $($pluginSpec.AircraftPackage) to stage this plugin with its aircraft, or pass -BuildOnly."
 }
 
 if ($pluginSpec.HarnessOnly) {

@@ -1,0 +1,601 @@
+//! The plugin's entry points and everything it creates in X-Plane: windows,
+//! the menu, commands, published datarefs, frame loops and display overlays.
+//!
+//! The aircraft logic never calls the SDK. It asks for what it needs through
+//! [`Sim`] and the lists it fills at start, and this module carries that out.
+use crate::{
+    board::{Board, PREFIX},
+    breaker_panel,
+    commands::{self, Action, Commands},
+    eis::{self, KeyPhase, pages::Graphics},
+    engine::{self, Message},
+    panel,
+    runtime::Runtime,
+    sim::{FmsEntry, Handle, Sim, Window},
+    study,
+};
+use sr20g6_ui::surface::WindowSurface;
+use std::{
+    cell::RefCell,
+    ffi::{c_char, c_int, c_void},
+    rc::Rc,
+};
+use xplane_g1000::Display;
+use xplane_plugin::{
+    AvionicsDraw, CallbackWindow, Command, FlightLoop, OwnedDataRef, PhaseFlightLoop, PluginMenu,
+    PluginStateSlot, WindowHandler, WindowParams, c_string, enable_feature, fms_fix,
+    fms_plan_api_available, plugin_directory,
+    xplm::{self, LiveWindow},
+};
+use xplane_sdk_sys as sdk;
+
+thread_local! {
+    static STATE: PluginStateSlot<Plugin> = const { PluginStateSlot::new() };
+}
+
+/// Run `work` on the plugin and then refresh the published datarefs. `None`
+/// when the plugin is not loaded or is already inside one of its callbacks.
+fn enter<T>(work: impl FnOnce(&mut Plugin) -> T) -> Option<T> {
+    STATE.with(|slot| {
+        slot.with_mut(|plugin| {
+            let out = work(plugin);
+            plugin.sync();
+            out
+        })
+    })
+}
+
+/// X-Plane as the aircraft logic sees it.
+#[derive(Default)]
+struct XPlane {
+    datarefs: RefCell<Vec<xplm::DataRef>>,
+    commands: RefCell<Vec<xplm::CommandRef>>,
+    /// The engine-log, systems and breaker windows, in [`Window`] order.
+    windows: RefCell<Vec<CallbackWindow>>,
+}
+
+impl XPlane {
+    fn dataref(&self, handle: Handle) -> xplm::DataRef {
+        handle
+            .0
+            .checked_sub(1)
+            .and_then(|index| self.datarefs.borrow().get(index).copied())
+            .unwrap_or(xplm::DataRef::NULL)
+    }
+
+    /// Left, top, right and bottom of a window, or zeros before it exists.
+    fn geometry(&self, window: Window) -> [i32; 4] {
+        self.windows
+            .borrow()
+            .get(window as usize)
+            .map_or([0; 4], |window| LiveWindow::of(window).geometry())
+    }
+}
+
+impl Sim for XPlane {
+    fn find(&self, name: &str) -> Handle {
+        let found = xplm::DataRef::find(&c_string(name));
+        if found.is_null() {
+            return Handle::NULL;
+        }
+        let mut known = self.datarefs.borrow_mut();
+        let index = known
+            .iter()
+            .position(|dataref| *dataref == found)
+            .unwrap_or_else(|| {
+                known.push(found);
+                known.len() - 1
+            });
+        Handle(index + 1)
+    }
+    fn can_write(&self, dataref: Handle) -> bool {
+        let dataref = self.dataref(dataref);
+        !dataref.is_null() && dataref.writable()
+    }
+    fn get_i(&self, dataref: Handle) -> i32 {
+        self.dataref(dataref).get_i32()
+    }
+    fn set_i(&self, dataref: Handle, value: i32) {
+        self.dataref(dataref).set_i32(value);
+    }
+    fn get_f(&self, dataref: Handle) -> f32 {
+        self.dataref(dataref).get_f32()
+    }
+    fn set_f(&self, dataref: Handle, value: f32) {
+        self.dataref(dataref).set_f32(value);
+    }
+    fn get_d(&self, dataref: Handle) -> f64 {
+        self.dataref(dataref).get_f64()
+    }
+    fn get_vi(&self, dataref: Handle, offset: i32, out: &mut [i32]) -> i32 {
+        self.dataref(dataref).get_i32s(offset, out)
+    }
+    fn get_vf(&self, dataref: Handle, offset: i32, out: &mut [f32]) -> i32 {
+        self.dataref(dataref).get_f32s(offset, out)
+    }
+    fn set_vf(&self, dataref: Handle, offset: i32, values: &[f32]) {
+        self.dataref(dataref).set_f32s(offset, values);
+    }
+    fn get_b(&self, dataref: Handle, offset: i32, out: &mut [u8]) -> i32 {
+        self.dataref(dataref).get_bytes(offset, out)
+    }
+    fn find_command(&self, name: &str) -> Handle {
+        let found = xplm::CommandRef::find(&c_string(name));
+        if found.is_null() {
+            return Handle::NULL;
+        }
+        let mut known = self.commands.borrow_mut();
+        let index = known
+            .iter()
+            .position(|command| *command == found)
+            .unwrap_or_else(|| {
+                known.push(found);
+                known.len() - 1
+            });
+        Handle(index + 1)
+    }
+    fn command_once(&self, command: Handle) {
+        let found = command
+            .0
+            .checked_sub(1)
+            .and_then(|index| self.commands.borrow().get(index).copied());
+        if let Some(command) = found {
+            command.once();
+        }
+    }
+    fn aircraft_file(&self) -> String {
+        let mut name = [0_u8; 256];
+        let mut path = [0_u8; 512];
+        xplm::nth_aircraft_model(0, &mut name, &mut path);
+        let end = name
+            .iter()
+            .position(|&byte| byte == 0)
+            .unwrap_or(name.len());
+        String::from_utf8_lossy(&name[..end]).into_owned()
+    }
+    fn log(&self, line: &str) {
+        xplm::debug_string(&c_string(line));
+    }
+    fn window_visible(&self, window: Window) -> bool {
+        self.windows
+            .borrow()
+            .get(window as usize)
+            .is_some_and(|window| LiveWindow::of(window).is_visible() != 0)
+    }
+    fn show_window(&self, window: Window, visible: bool) {
+        if let Some(window) = self.windows.borrow().get(window as usize) {
+            LiveWindow::of(window).set_visible(i32::from(visible));
+        }
+    }
+    fn fms_available(&self) -> bool {
+        fms_plan_api_available()
+    }
+    fn fms_count(&self, plan: i32) -> i32 {
+        xplm::count_fms_flight_plan_entries(plan)
+    }
+    fn fms_destination(&self, plan: i32) -> i32 {
+        xplm::destination_fms_flight_plan_entry(plan)
+    }
+    fn fms_entry(&self, plan: i32, index: i32) -> FmsEntry {
+        let fix = fms_fix(plan, index);
+        FmsEntry {
+            known: fix.nav_type != sdk::xplm_Nav_Unknown,
+            nav_ref: fix.nav_ref,
+            latitude: fix.latitude,
+            longitude: fix.longitude,
+        }
+    }
+    fn gps_destination(&self) -> i32 {
+        xplm::gps_destination()
+    }
+}
+
+/// The display overlays and key listeners the page logic asks for.
+#[derive(Default)]
+struct DisplayHost {
+    graphics: Option<Graphics>,
+    overlays: Vec<AvionicsDraw>,
+    keys: Vec<Command>,
+}
+
+impl eis::Host for DisplayHost {
+    fn graphics(&mut self) -> bool {
+        self.release_graphics();
+        let Some(graphics) = Graphics::load() else {
+            return false;
+        };
+        let mfd = Display::Mfd.overlay("SR20 G6 engine instruments", |target| {
+            enter(|plugin| {
+                if let Some(graphics) = plugin.display.graphics.as_mut() {
+                    graphics.mfd(&mut plugin.rt, target);
+                }
+            });
+        });
+        let pfd = Display::PilotPfd.overlay("SR20 G6 backup engine strip", |target| {
+            enter(|plugin| {
+                if let Some(graphics) = plugin.display.graphics.as_mut() {
+                    graphics.pfd(&mut plugin.rt, target);
+                }
+            });
+        });
+        let (Some(mfd), Some(pfd)) = (mfd, pfd) else {
+            return false;
+        };
+        self.graphics = Some(graphics);
+        self.overlays = vec![mfd, pfd];
+        true
+    }
+    fn release_graphics(&mut self) {
+        self.overlays.clear();
+        self.graphics = None;
+    }
+    fn intercept(&mut self, index: usize) -> bool {
+        let Some(key) = eis::KEYS.get(index) else {
+            return false;
+        };
+        match Command::intercept(key.command, Some(key_pressed), true, index) {
+            Ok(listener) => {
+                self.keys.push(listener);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+    fn release_keys(&mut self) {
+        self.keys.clear();
+    }
+}
+
+/// The loaded plugin.
+struct Plugin {
+    rt: Runtime,
+    host: Rc<XPlane>,
+    board: Board,
+    /// One dataref per board entry, in the same order.
+    exports: Vec<OwnedDataRef>,
+    /// What each dataref was last set to.
+    pushed: Vec<f32>,
+    /// What each plugin command does, by the identifier it was created with.
+    actions: Vec<Action>,
+    display: DisplayHost,
+    /// The egui surfaces of the floating windows, in [`Window`] order.
+    surfaces: [WindowSurface; 3],
+    /// The after-physics and before-physics frame loops, while enabled.
+    loops: Option<(PhaseFlightLoop, FlightLoop)>,
+    _commands: Vec<Command>,
+    _menu: PluginMenu,
+}
+
+impl Plugin {
+    fn load() -> Result<Self, String> {
+        let folder = plugin_directory().ok_or("cannot resolve the aircraft plugin folder")?;
+        let host = Rc::new(XPlane::default());
+        let mut rt = Runtime::new(host.clone());
+        let mut board = Board::default();
+        let mut listed = Commands::default();
+        if !engine::start(
+            &mut rt,
+            folder.join("condition-v1.txt"),
+            &mut board,
+            &mut listed,
+        ) {
+            return Err(String::new());
+        }
+
+        let [left, top, _, _] = xplm::screen_bounds_global();
+        let windows = [
+            window(
+                [left + 50, top - 70],
+                [panel::WIDTH, panel::HEIGHT],
+                c"SR20 G6   |   Field Edition",
+                "SR20 G6 engine log",
+                Utility(Window::Log),
+            ),
+            window(
+                [left + 66, top - 68],
+                [study::W, study::H],
+                c"SR20 G6    |    Systems",
+                "SR20 G6 systems",
+                Utility(Window::Systems),
+            ),
+            window(
+                [left + 96, top - 110],
+                [breaker_panel::W, breaker_panel::H],
+                c"SR20 G6    |    Circuit breakers",
+                "SR20 G6 circuit breakers",
+                Utility(Window::Breakers),
+            ),
+        ];
+        for created in windows {
+            host.windows
+                .borrow_mut()
+                .push(created.ok_or("cannot create a window")?);
+        }
+
+        let menu = PluginMenu::new("SR20 G6", None)?;
+        let mut created = Vec::with_capacity(listed.entries.len());
+        let mut actions = Vec::with_capacity(listed.entries.len());
+        for (identifier, entry) in listed.entries.iter().enumerate() {
+            let command = Command::create(
+                &format!("{PREFIX}{}", entry.key),
+                &entry.description,
+                Some(command_pressed),
+                true,
+                identifier,
+            )?;
+            if entry.menu {
+                menu.append_command(&entry.description, &command)?;
+            }
+            created.push(command);
+            actions.push(entry.action);
+        }
+
+        let mut exports = Vec::with_capacity(board.len());
+        let mut pushed = Vec::with_capacity(board.len());
+        for entry in board.entries() {
+            let value = (entry.read)(&rt) as f32;
+            exports.push(OwnedDataRef::float(
+                &format!("{PREFIX}{}", entry.key),
+                value,
+                entry.write.is_some(),
+                Some(written),
+            )?);
+            pushed.push(value);
+        }
+
+        Ok(Self {
+            rt,
+            host,
+            board,
+            exports,
+            pushed,
+            actions,
+            display: DisplayHost::default(),
+            surfaces: Default::default(),
+            loops: None,
+            _commands: created,
+            _menu: menu,
+        })
+    }
+
+    /// Take in values other software wrote, then publish the current state.
+    fn sync(&mut self) {
+        for (index, entry) in self.board.entries().iter().enumerate() {
+            let Some(write) = entry.write.as_ref() else {
+                continue;
+            };
+            let stored = self.exports[index].get_f32();
+            if stored.to_bits() != self.pushed[index].to_bits() {
+                write(&mut self.rt, stored);
+            }
+        }
+        for (index, entry) in self.board.entries().iter().enumerate() {
+            let value = (entry.read)(&self.rt) as f32;
+            self.exports[index].set_f32(value);
+            self.pushed[index] = value;
+        }
+    }
+}
+
+/// Create one hidden floating window drawn with egui. It opens at `size`.
+/// It can grow to twice that and shrink to half the height, where the
+/// content scrolls, but never below the width the layout was made for.
+fn window(
+    corner: [i32; 2],
+    size: [i32; 2],
+    title: &std::ffi::CStr,
+    label: &'static str,
+    handler: impl WindowHandler + 'static,
+) -> Option<CallbackWindow> {
+    let [left, top] = corner;
+    let [width, height] = size;
+    let created = CallbackWindow::create_panel(
+        WindowParams {
+            bounds: [left, top, left + width, top - height],
+            visible: false,
+            decoration: sdk::xplm_WindowDecorationRoundRectangle,
+            layer: sdk::xplm_WindowLayerFloatingWindows,
+        },
+        label,
+        handler,
+    )?;
+    let live = LiveWindow::of(&created);
+    live.set_title(title);
+    live.set_resizing_limits(width, height / 2, width * 2, height * 2);
+    Some(created)
+}
+
+/// The engine-log, systems or breaker window.
+struct Utility(Window);
+
+impl Utility {
+    /// A mouse event at desktop `x`, `y`, handed to the window's surface.
+    fn mouse(&self, x: c_int, y: c_int, status: c_int, secondary: bool) -> c_int {
+        let window = self.0;
+        enter(|plugin| {
+            let [left, top, _, _] = plugin.host.geometry(window);
+            let surface = &mut plugin.surfaces[window as usize];
+            surface.mouse((x - left) as f32, (top - y) as f32, status, secondary);
+        });
+        1
+    }
+}
+
+impl WindowHandler for Utility {
+    fn draw(&self, id: sdk::XPLMWindowID) {
+        let window = self.0;
+        enter(|plugin| {
+            let page = match window {
+                Window::Log => panel::page(&plugin.rt),
+                Window::Systems => study::page(&plugin.rt),
+                Window::Breakers => breaker_panel::page(&plugin.rt),
+            };
+            let bounds = plugin.host.geometry(window);
+            let actions = plugin.surfaces[window as usize].draw(id, bounds, &page);
+            for action in actions {
+                match window {
+                    Window::Log => {}
+                    Window::Systems => study::apply(&mut plugin.rt, action),
+                    Window::Breakers => breaker_panel::apply(&mut plugin.rt, action),
+                }
+            }
+        });
+    }
+    fn click(&self, _: sdk::XPLMWindowID, x: c_int, y: c_int, status: c_int) -> c_int {
+        self.mouse(x, y, status, false)
+    }
+    fn right_click(&self, _: sdk::XPLMWindowID, x: c_int, y: c_int, status: c_int) -> c_int {
+        self.mouse(x, y, status, true)
+    }
+    fn cursor(&self, _: sdk::XPLMWindowID, x: c_int, y: c_int) -> sdk::XPLMCursorStatus {
+        let window = self.0;
+        enter(|plugin| {
+            let [left, top, _, _] = plugin.host.geometry(window);
+            plugin.surfaces[window as usize].hover((x - left) as f32, (top - y) as f32);
+        });
+        sdk::xplm_CursorArrow as sdk::XPLMCursorStatus
+    }
+    /// The wheel scrolls the window's content and never changes a control.
+    fn wheel(
+        &self,
+        _: sdk::XPLMWindowID,
+        x: c_int,
+        y: c_int,
+        wheel: c_int,
+        clicks: c_int,
+    ) -> c_int {
+        if wheel != 0 {
+            return 1;
+        }
+        let window = self.0;
+        enter(|plugin| {
+            let [left, top, _, _] = plugin.host.geometry(window);
+            plugin.surfaces[window as usize].wheel((x - left) as f32, (top - y) as f32, clicks);
+        });
+        1
+    }
+    fn key(
+        &self,
+        _: sdk::XPLMWindowID,
+        key: c_char,
+        flags: sdk::XPLMKeyFlags,
+        virtual_key: c_char,
+        losing_focus: bool,
+    ) {
+        let window = self.0;
+        enter(|plugin| {
+            plugin.surfaces[window as usize].key(key as u8, virtual_key as u8, flags, losing_focus);
+        });
+    }
+}
+
+/// One of the plugin's own commands. Every phase is consumed.
+extern "C" fn command_pressed(
+    _: sdk::XPLMCommandRef,
+    phase: sdk::XPLMCommandPhase,
+    refcon: *mut c_void,
+) -> c_int {
+    if phase == sdk::xplm_CommandBegin as sdk::XPLMCommandPhase {
+        let identifier = Command::identifier_from_refcon(refcon);
+        enter(|plugin| {
+            if let Some(&action) = plugin.actions.get(identifier) {
+                commands::dispatch(&mut plugin.rt, action);
+            }
+        });
+    }
+    0
+}
+
+/// A display key the page logic listens to. Passed on unless it says otherwise.
+extern "C" fn key_pressed(
+    _: sdk::XPLMCommandRef,
+    phase: sdk::XPLMCommandPhase,
+    refcon: *mut c_void,
+) -> c_int {
+    let phase = if phase == sdk::xplm_CommandBegin as sdk::XPLMCommandPhase {
+        KeyPhase::Begin
+    } else if phase == sdk::xplm_CommandEnd as sdk::XPLMCommandPhase {
+        KeyPhase::End
+    } else {
+        KeyPhase::Continue
+    };
+    let index = Command::identifier_from_refcon(refcon);
+    enter(|plugin| eis::key_event(&mut plugin.rt, index, phase)).unwrap_or(1)
+}
+
+/// Other software wrote one of the writable datarefs.
+fn written() {
+    enter(|_| ());
+}
+
+extern "C" fn before_physics(_: f32, _: f32, _: c_int, _: *mut c_void) -> f32 {
+    enter(|plugin| engine::flight_loop(&mut plugin.rt));
+    -1.0
+}
+
+extern "C" fn after_physics(_: f32, _: f32, _: c_int, _: *mut c_void) -> f32 {
+    enter(|plugin| engine::display(&mut plugin.rt));
+    -1.0
+}
+
+pub(crate) fn start() -> bool {
+    enable_feature("XPLM_USE_NATIVE_PATHS");
+    match Plugin::load() {
+        Ok(plugin) => {
+            STATE.with(|slot| slot.replace(Some(plugin)));
+            enter(|_| ());
+            true
+        }
+        Err(reason) => {
+            if !reason.is_empty() {
+                xplm::debug_string(&c_string(&format!("[SR20 G6] {reason}\n")));
+            }
+            false
+        }
+    }
+}
+
+pub(crate) fn stop() {
+    enter(|plugin| {
+        plugin.loops = None;
+        engine::stop(&mut plugin.rt, &mut plugin.display);
+    });
+    STATE.with(|slot| slot.replace(None));
+}
+
+pub(crate) fn enable() -> bool {
+    enter(|plugin| {
+        engine::enable(&mut plugin.rt);
+        let Ok(after) = PhaseFlightLoop::after_physics(Some(after_physics)) else {
+            return false;
+        };
+        let Ok(before) = FlightLoop::register(Some(before_physics), -1.0) else {
+            return false;
+        };
+        plugin.loops = Some((after, before));
+        eis::start(&mut plugin.rt, &mut plugin.display);
+        true
+    })
+    .unwrap_or(false)
+}
+
+pub(crate) fn disable() {
+    enter(|plugin| {
+        plugin.loops = None;
+        engine::disable(&mut plugin.rt, &mut plugin.display);
+    });
+}
+
+pub(crate) fn receive_message(from: sdk::XPLMPluginID, message: c_int, parameter: *mut c_void) {
+    if from != sdk::XPLM_PLUGIN_XPLANE as sdk::XPLMPluginID {
+        return;
+    }
+    let user = parameter.is_null();
+    let message = match u32::try_from(message) {
+        Ok(sdk::XPLM_MSG_AIRPORT_LOADED) => Message::AirportLoaded,
+        Ok(sdk::XPLM_MSG_PLANE_LOADED) => Message::PlaneLoaded { user },
+        Ok(sdk::XPLM_MSG_PLANE_UNLOADED) => Message::PlaneUnloaded { user },
+        _ => return,
+    };
+    enter(|plugin| engine::message(&mut plugin.rt, message));
+}

@@ -1,0 +1,18 @@
+[package]
+name = "sr20g6-ui"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Egui views of the SR20 G6 Field Edition utility windows"
+
+[features]
+default = []
+xplane = ["dep:xplane-egui", "dep:xplane-sdk-sys", "dep:xplane-plugin"]
+
+[dependencies]
+egui.workspace = true
+xplane-egui = { workspace = true, optional = true }
+xplane-sdk-sys = { workspace = true, optional = true }
+xplane-plugin = { workspace = true, optional = true }

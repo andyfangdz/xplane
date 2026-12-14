@@ -1,0 +1,24 @@
+[package]
+name = "sr20g6-field"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license.workspace = true
+description = "Cirrus SR20 G6 Field Edition: engine, electrical and display plugin for X-Plane 12"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# Offline pictures of the windows and display pages: ignored tests in
+# src/study/preview.rs and src/eis/pages/tests.rs. They link the simulator's SDK
+# through the shared rasteriser, so they stay out of the ordinary test build.
+preview = []
+
+[dependencies]
+sr20g6-core = { path = "../../crates/sr20g6-core" }
+sr20g6-ui = { path = "../../crates/sr20g6-ui", features = ["xplane"] }
+xplane-g1000 = { path = "../../crates/xplane-g1000" }
+xplane-plugin.workspace = true
+xplane-sdk-sys.workspace = true
