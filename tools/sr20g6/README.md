@@ -2,6 +2,8 @@
 
 An independent X-Plane 12 aircraft conversion for Windows x64. It starts from the installed Laminar Research Cirrus SR22 and uses the four-cylinder, normally aspirated, Perspective+ G6 as its reference. It requires no REP, EFM or other SR20 package. This simulation is unsuitable for operating an aircraft or planning a real flight.
 
+For the current state, the open issues and how to continue, see the [handoff](../../docs/sr20g6/handoff.md).
+
 ## In the simulator
 
 See the [1.19 systems guide and verification record](study-1.19.md) for tested conditions and remaining limitations. Select **Cirrus SR20 G6 Field Edition** and use **Plugins → SR20 G6** for these simulator tools.

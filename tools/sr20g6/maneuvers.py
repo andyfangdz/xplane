@@ -1,10 +1,11 @@
 """Scripted handling cards for the Field Edition: stalls beyond the wings-level
-idle case, roll response, steady-heading sideslips and pitch trim changes.
+idle case, roll response, steady-heading sideslips, pitch trim changes and the
+go-around.
 
 Simulator use only, in a dedicated Field session. The scripted pilot moves the
 yoke, pedals, throttle and flap handle; nothing writes attitude, rates, speed
 or forces. Every card starts a fresh air start at 6,000 ft and leaves the
-simulator paused with the original pilot inputs restored. See maneuvers.md.
+simulator paused with the original pilot inputs restored. See controls.md.
 """
 import argparse
 import csv
@@ -30,6 +31,9 @@ REFS.update(g="sim/flightmodel/forces/g_nrml", P=t.POS + "P", Q=t.POS + "Q", R=t
             lock=c.LOCK, active=t.MOD + "active", version=t.MOD + "version",
             elevator=c.YOKE["pitch"], aileron=c.YOKE["roll"], rudder=c.YOKE["yaw"],
             ail_deg=c.WING + "aileron1_deg", elev_deg=c.WING + "elevator1_deg", rud_deg=c.WING + "rudder1_deg")
+# Read by the go-around card only: which force turns the nose.
+GO_REFS = dict(shaft_w="sim/cockpit2/engine/indicators/power_watts", moment_aero="sim/flightmodel/forces/M_aero",
+               moment_prop="sim/flightmodel/forces/M_prop", moment_total="sim/flightmodel/forces/M_total")
 LOADS = {3150: ({"fwd": [400., 230.], "aft": [230., 400.], "mid": [335., 295.]}, [168., 168.]),
          2600: ({"fwd": [200., 0.], "aft": [0., 200.], "mid": [200., 0.]}, [108., 108.])}
 # POH 4-3 normal approach and 5-17 stall speeds frame the entry speeds.
@@ -499,6 +503,55 @@ def free(api, log, args):
         seconds=rows[-1]["time"] - entry["time"])
 
 
+def approach(loop, api, pilot, kias, percent, seconds=6., timeout=75.):
+    """Full flaps, a given share of rated power and the speed held with pitch,
+    until power, speed and flight path are at rest."""
+    lever, good, start = .35, None, None
+    send(api, flaps=1.)
+    while True:
+        s, dt = loop.next("approach")
+        start = start or s["time"]
+        power = s["shaft_w"]*100/(215*745.7)
+        lever = clamp(lever + .006*(percent - power)*dt, 0., 1.)
+        send(api, pitch=pilot.speed(s, kias, dt), roll=pilot.bank(s, 0., dt), yaw=clamp(-.03*s["beta"], -.3, .3),
+             throttle=lever)
+        ok = abs(power - percent) < 1 and abs(s["kias"] - kias) < .8 and abs(s["g"] - 1) < .04 and abs(s["Q"]) < .6
+        good = (good or s["time"]) if ok else None
+        if good and s["time"] - good > seconds:
+            return s
+        if s["time"] - start > timeout:
+            raise RuntimeError("The approach did not settle")
+
+
+def go(api, log, args):
+    """The go-around of DOT/FAA/TC-21/12: a steady full-flap approach, then full
+    power and the flaps to --flaps in one movement with the stick left where it
+    was. --flaps 100 shows the power alone and --hold-power the flaps alone."""
+    loop = Loop(api, log, 200)
+    pilot = Pilot(.0)
+    stabilize(api, log, loop, pilot, args.kias)
+    entry = approach(loop, api, pilot, args.kias, args.approach_power)
+    log["entries"].append(entry)
+    throttle = entry["throttle"] if args.hold_power else 1.
+    send(api, flaps=args.flaps/100, throttle=throttle)
+    rows = []
+    while not rows or rows[-1]["time"] - entry["time"] < args.seconds and rows[-1]["stalled"] < .12:
+        s, dt = loop.next("go")
+        send(api, pitch=entry["elevator"], roll=pilot.bank(s, 0., dt), yaw=clamp(-.04*s["beta"], -.4, .4),
+             throttle=throttle)
+        rows.append(s)
+    marks = [next((r for r in rows if r["time"] - entry["time"] >= k), None) for k in range(1, int(args.seconds) + 1)]
+    log["summary"] = dict(
+        kias=entry["kias"], entry_stick=entry["elevator"], entry_fpm=entry["fpm"], flaps=args.flaps, cg=args.cg,
+        approach_power=args.approach_power, hold_power=args.hold_power,
+        pitch_change_deg=[r and round(r["pitch"] - entry["pitch"], 2) for r in marks],
+        fpm=[r and round(r["fpm"]) for r in marks], kias_at=[r and round(r["kias"], 1) for r in marks],
+        power_pct=[r and round(r["shaft_w"]*100/(215*745.7)) for r in marks], flaps_at=[r and r["flaps"] for r in marks],
+        moment_aero=[r and round(r["moment_aero"]) for r in marks],
+        moment_prop=[r and round(r["moment_prop"]) for r in marks], entry_moment_prop=round(entry["moment_prop"]),
+        stalled=max(r["stalled"] for r in rows), seconds=rows[-1]["time"] - entry["time"])
+
+
 def run(api, args, log):
     t.load(api, args, log)
     api.require_datarefs([*log["sample_refs"].values(), stalls.AREA, *c.FOREIGN, c.FLAPS])
@@ -516,7 +569,7 @@ def run(api, args, log):
     if api.get_scalar(t.PAUSED) != 1:
         raise RuntimeError("Pause lost")
     flaps = ROLL_CONFIG[args.config]["flaps"] if args.mode == "roll" else \
-        args.start_flaps if args.mode == "free" else 0 if args.mode == "trim" else args.flaps
+        args.start_flaps if args.mode == "free" else 0 if args.mode in ("trim", "go") else args.flaps
     try:
         api.set_dataref(c.LOCK, 1)
         for ref in c.YOKE.values():
@@ -525,7 +578,7 @@ def run(api, args, log):
                            t.THROTTLE: .6}.items():
             api.set_dataref(ref, value)
         t.pause(api, False, 15)
-        dict(stall=stall, roll=roll, slip=slip, trim=trimchange, free=free)[args.mode](api, log, args)
+        dict(stall=stall, roll=roll, slip=slip, trim=trimchange, free=free, go=go)[args.mode](api, log, args)
         log["status"] = "observation_pending_log_review"
     finally:
         errors = log["restore_errors"] = []
@@ -545,7 +598,7 @@ def run(api, args, log):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("mode", choices=["stall", "roll", "slip", "trim", "free"])
+    p.add_argument("mode", choices=["stall", "roll", "slip", "trim", "free", "go"])
     p.add_argument("--port", required=True, type=int)
     p.add_argument("--out", required=True, type=Path)
     p.add_argument("--version", type=int, default=VERSION)
@@ -564,8 +617,10 @@ def main():
     p.add_argument("--config", choices=sorted(ROLL_CONFIG), default="cruise", help="Roll configuration")
     p.add_argument("--coordinate", action="store_true", help="Roll: rudder against sideslip")
     p.add_argument("--start-flaps", type=int, default=0, choices=[0, 50], help="free: flap setting before the change")
-    p.add_argument("--seconds", type=float, default=8., help="free: hands-off time")
-    p.add_argument("--kias", type=float, help="Slip, free: speed (default the flap setting's approach speed; free 100)")
+    p.add_argument("--seconds", type=float, default=8., help="free, go: hands-off time")
+    p.add_argument("--kias", type=float, help="Slip, free, go: speed (default the flap setting's approach speed; free 100, go 80)")
+    p.add_argument("--approach-power", type=float, default=33., help="go: percent of rated power on the approach")
+    p.add_argument("--hold-power", action="store_true", help="go: leave the throttle alone, flaps only")
     p.add_argument("--side", type=float, choices=[-1., 1.], default=1., help="Slip: rudder direction")
     args = p.parse_args()
     if not -.5 <= args.trim <= .5 or not 0 <= args.power <= 1 or not 0 <= abs(args.bank) <= 45:
@@ -578,6 +633,12 @@ def main():
         args.kias = args.kias or 100.
         if args.flaps <= args.start_flaps or not 80 <= args.kias <= 110 or not 4 <= args.seconds <= 20:
             p.error("Free: flaps 50 or 100 and more than --start-flaps, 80 to 110 KIAS, 4 to 20 s")
+    if args.mode == "go":
+        args.kias = args.kias or 80.
+        if not 70 <= args.kias <= 95 or not 10 <= args.approach_power <= 60 or not 4 <= args.seconds <= 20:
+            p.error("Go: 70 to 95 KIAS, 10 to 60 percent power, 4 to 20 s")
+        if args.hold_power and args.flaps == 100:
+            p.error("Go: --hold-power with --flaps 100 changes nothing")
     args.alt, args.lead, args.climbing, args.baseline = 6000, 0, False, False
     args.out.mkdir(parents=True, exist_ok=False)
     speed = ROLL_CONFIG[args.config]["kias"] if args.mode == "roll" else 95. if args.mode == "trim" \
@@ -585,7 +646,7 @@ def main():
     request = t.request(args, {"ktas": speed * 1.08})
     request["data"]["lle_air_start"]["pitch_in_degrees"] = 3.
     log = dict(mode=args.mode, args={k: v for k, v in vars(args).items() if k != "out"} | {"out": str(args.out)},
-               trace=[], request=request, version=args.version, sample_refs=dict(REFS), status="incomplete",
+               trace=[], request=request, version=args.version, sample_refs=dict(REFS) | (GO_REFS if args.mode == "go" else {}), status="incomplete",
                script_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
     with (args.out / "maneuver.json").open("x", encoding="utf8") as stream:
         try:

@@ -302,8 +302,10 @@ What it did to the rest, on a trial copy built from this source (`SR20FE_FR3`, `
 * **Climbs** with flaps are 15 fpm below and 17 fpm above the tables. **Glides** with flaps changed by 0.1 or less in ratio.
 * **Takeoff** at full weight is +0.6% on the roll and −2.5% to 50 ft. The light takeoff now meets both distances but crosses 50 ft 3.9 kt slow, over the card's 3 kt. **Landing** with full flaps is +2.1% on the roll. With 50% flaps the roll is still 8.5% short.
 
-**Open: the go-around.** With take-off power, full flaps to none in one movement and the stick still, the aircraft called C in the FAA report rises 10° in 10 s. The simulator lowers the nose 12.6°. 1.26 lowered it 16.3°, so this fault is older. Full power adds almost no nose-up pitch here, which is the first thing to look at.
+**Open: the go-around.** With take-off power, full flaps to none in one movement and the stick still, the aircraft called C in the FAA report rises 10° in 10 s. The simulator lowers the nose 12.6°. 1.26 lowered it 16.3°, so this fault is older. Flown separately on the installed copy, power alone raises the nose 10.2° and the flaps alone lower it 18.7°. The handbook's first step, full power and flaps to 50%, raises it 10.9° and climbs normally.
 
 **Open: after the first six seconds.** In the flight test the pilot stepped in at 25° to stop the aircraft from pitching up further and stalling. In the simulator the nose tops out by itself at 22.7° and the wing does not stall. No data was found for what the real aircraft does after that point.
 
-112 model, 118 plugin and 6 window tests pass, with 158 tool tests, the 112 scripted scenarios and the contract test.
+112 model, 118 plugin and 6 window tests pass, with 159 tool tests, the 112 scripted scenarios and the contract test.
+
+**Installed.** 1.27 replaced 1.26 in the aircraft folder on 15 December 2026, with the aircraft file and plugin identical to the trial copy. Session `SR20FE_I127` then checked the installed copy. The electrical and crew-alert cards passed, the idle card ran to the end, and the trim card gave 1.47 g and 5.2° nose up for the first notch, against 1.45 g and 4.8° on the trial copy. The [handoff](handoff.md) lists what is open.

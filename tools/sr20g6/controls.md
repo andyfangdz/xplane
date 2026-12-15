@@ -30,12 +30,14 @@ python tools/sr20g6/maneuvers.py roll --config cruise|takeoff|approach --port 80
 python tools/sr20g6/maneuvers.py slip --flaps 0|100 --port 8097 --out NEW_DIR
 python tools/sr20g6/maneuvers.py trim --trim 0.05 --port 8097 --out NEW_DIR
 python tools/sr20g6/maneuvers.py free --start-flaps 0|50 --flaps 50|100 --kias 100 --seconds 8 --port 8097 --out NEW_DIR
+python tools/sr20g6/maneuvers.py go --flaps 0|50|100 [--hold-power] --cg mid --seconds 12 --port 8097 --out NEW_DIR
 ```
 
 * **roll**: stabilise in a coordinated 30° bank at the configuration's speed and power (cruise: clean, 120 KIAS; take-off: 50% flaps, 81 KIAS, full power; approach: full flaps, 78 KIAS, power for level flight), then full aileron the other way, rudder free (or `--coordinate`), elevator holding level flight; time to 30° the other side, both directions. Adverse yaw is the largest sideslip toward the rising wing during the roll.
 * **slip**: stabilise at the flap setting's approach speed, then hold heading with bank against rudder steps of 0, ¼, ½, ¾ and full, elevator holding speed and power fixed. Each step averages the last 5 s of 9.
 * **trim**: stick-fixed response to flaps 0→50% at 95 KIAS and 50→100% at 90 KIAS (8 s each), then an idle full-flap descent at 78 KIAS followed by full power over 3 s with the stick fixed (go-around), then the stick needed to hold 81 KIAS.
 * **free**: the flap test of a published flight-test study. Level at the starting flaps, then the flap handle moves once and the stick and power stay where they were; only small roll and rudder inputs keep the wings level. It reports pitch, speed ratio and height for each second and stops early at a stall, 40° of pitch change or the envelope guard. [Airframe](airframe.md#pitch-change-with-flaps) compares it with the real aircraft.
+* **go**: the go-around of the FAA report. A steady full-flap approach at 80 KIAS and 33% power, then full power and the flaps to `--flaps` in one movement, with the stick where it was. `--flaps 100` shows the power alone, `--hold-power` the flaps alone. It also records the pitching moments of the airframe and the propeller.
 
 Acceptance:
 

@@ -118,6 +118,30 @@ class Maneuvers(unittest.TestCase):
         self.assertLess(abs(s["kias"] - 100.), 1.)
         self.assertLess(abs(s["throttle"] - .52), .03)
 
+    def test_go_around_holds_the_stick_and_can_split_power_from_flaps(self):
+        entry = sample(time=0., kias=80., pitch=1., fpm=-500., elevator=.1, throttle=.3, shaft_w=52900., moment_prop=-40.)
+
+        class Loop:
+            def __init__(self, *_):
+                self.t = 0.
+
+            def next(self, phase):
+                self.t += .1
+                return sample(time=self.t, kias=80., pitch=1. - self.t, fpm=-500., flaps=max(0., 1 - self.t/4),
+                              shaft_w=150000., moment_aero=-100., moment_prop=-60.), .1
+
+        for hold, lever in ((False, 1.), (True, .3)):
+            writes, log = [], dict(entries=[])
+            api = SimpleNamespace(set_dataref=lambda name, value: writes.append((name, value)))
+            args = SimpleNamespace(kias=80., flaps=0, seconds=5., cg="mid", approach_power=33., hold_power=hold)
+            with patch.object(m, "Loop", Loop), patch.object(m, "stabilize", lambda *_: None), \
+                    patch.object(m, "approach", lambda *_: entry):
+                m.go(api, log, args)
+            self.assertEqual(len(log["summary"]["pitch_change_deg"]), 5)
+            self.assertAlmostEqual(log["summary"]["pitch_change_deg"][3], -4., delta=.2)
+            self.assertEqual({v for n, v in writes if n == m.c.YOKE["pitch"]}, {.1})
+            self.assertEqual({v for n, v in writes if n == m.t.THROTTLE}, {lever})
+
     def test_free_response_needs_a_larger_flap_setting(self):
         for extra in (["--flaps", "50", "--start-flaps", "50"], ["--flaps", "100", "--kias", "120"]):
             with patch.object(sys, "argv", ["maneuvers.py", "free", "--port", "1", "--out", "unused", *extra]), \

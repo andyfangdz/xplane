@@ -108,7 +108,18 @@ So most of the pitch-up now belongs to the first notch. An [Aero-News flight tes
 | Go-around, stick still for 2 s | nose down 1.3° | nose down 1.0° | nose down 0.9° |
 | then to hold the climb | 0.10 forward | 0.13 forward | 0.14 forward |
 
-**Flaps up on a go-around.** The FAA report also gives the aircraft it calls C, which matches the paper's SR20, 10° nose up in 10 s after take-off power and full flaps to none in one movement, with the control left alone. **The model does not do this.** From 80 KIAS and 33% power it lowers the nose 12.6° in 10 s and is sinking 3,100 fpm by then (`SR20FE_FR3/06-go`). 1.26 did worse, 16.3° down and 3,800 fpm (`SR20FE_FR5/06-go-126`), so the fault is older than this change. Retracting the flaps takes away the nose-up moment they brought, and full power adds almost no nose-up pitch in this model. The trim card shows the same: power alone changes the nose by 0.9°, downward. The flaps are probably not the cause, and the effect of power on pitch is the next thing to look at. Until then, hold the nose up by hand on a go-around and bring the flaps up in two steps, as the handbook has it.
+**Flaps up on a go-around.** The FAA report also gives the aircraft it calls C, which matches the paper's SR20, 10° nose up in 10 s after take-off power and full flaps to none in one movement, with the control left alone. **The model does not do this.** From 80 KIAS and 33% power it lowers the nose 12.6° in 10 s and is sinking 3,100 fpm by then (`SR20FE_FR3/06-go`). 1.26 did worse, 16.3° down and 3,800 fpm (`SR20FE_FR5/06-go-126`), so the fault is older than this change.
+
+`maneuvers.py go` can move the power and the flaps separately (installed 1.27, `SR20FE_I127`):
+
+| From full flaps, 80 KIAS and 33% power, stick still | Nose after 5 s | After 10 s | Vertical speed after 10 s |
+| --- | ---: | ---: | ---: |
+| Full power, flaps to none | −4.2° | −12.6° | −3,100 fpm |
+| Full power, flaps left at full | +5.1° | +10.2° | +1,110 fpm |
+| Power left alone, flaps to none | −7.6° | −18.7° | −4,170 fpm |
+| Full power, flaps to 50%, the handbook's first step | +5.4° | +10.9° | +930 fpm |
+
+Power alone raises the nose about as much as the real aircraft's whole go-around does. Taking all the flaps up outweighs it, because it removes the nose-up moment that the first notch brought. Going from full to 50% hardly matters, so the go-around as the handbook has it, full power and flaps to 50% first, climbs away normally. Nobody has published the split for the real aircraft, so which of the two is wrong is not known. The card's approach is also shallower than the report's 3° path, 257 fpm against about 420, so the real test added more power. The [handoff](../../docs/sr20g6/handoff.md#1-go-around-the-nose-drops-when-all-the-flaps-come-up-at-once) has the next steps. Until this is settled, hold the nose up by hand when the last 50% comes up.
 
 ### Outside evidence
 
