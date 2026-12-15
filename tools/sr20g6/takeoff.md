@@ -61,6 +61,20 @@ Re-check on the merged 1.24 build (`r124b`, static hold 0.75): `r-air-e-to-0c`, 
 
 The 2,600 lb rotation is a scripted-pilot limit (proportional only: 0.145 of back stick plus 0.045 per degree of pitch error, settling at 0.32 to 0.39 with the nose at −1° for 5 s at the forward pilot-only centre of gravity). The light-weight pilot uses 0.35 instead of 0.145 for the fixed share; the 3,150 lb pilot is unchanged. One retry was flown with it; no further pilot tuning. Results (`SR20FE_SQ3`): `air-q-to-2600-30c` lifted off at 67.2 KIAS, roll 1,124 ft against 1,159 (−3.0%) and total 1,862 against 1,760 (+5.7%), a pass, with 69 KIAS reached at 1,223 ft (+5.5%); `air-q-to-2600-isa` roll 1,002 ft against 1,038 (−3.5%) but total 1,717 against 1,589 (+8.1%, over the 7%) with a wheel recontact, 69 KIAS at 1,111 ft (+7.0%). The early, flat lift-off with the stronger pull shortens the roll and lengthens the air segment; the 2,600 lb rows stay at the limit, as the acceleration figures say.
 
+## 1.26 flap lift
+
+The corrected [flap lift](airframe.md#flap-lift-126) means the wing needs about 2° more nose-up for the same lift at 50% flaps, and the flaps no longer raise the nose by themselves. The scripted pilot had been set up for the old wing. It held the nose down until 80 KIAS and lifted off at 82 (`SR20FE_FL2/40-to-isa`), although the aircraft reached 75 KIAS within 1% of the handbook roll. Its back stick and climb attitude were raised once for each weight (`SPEEDS` in `takeoff.py`). The climb attitude there is only what the pilot aims at. From 10 to 50 ft the nose averaged 9.8° at full weight, against 7.7° in 1.24 and the [7.5° Cirrus recommends](airframe.md#outside-evidence-for-the-flap-lift). The aircraft was not changed for these results (`SR20FE_FL3`):
+
+| Card | Weight, lb | OAT, °C | Lift-off / 50 ft, KIAS | Roll, ft (handbook) | Total, ft (handbook) | Status |
+|---|---|---|---|---|---|---|
+| 695-to-isa | 3,150 | 15 | 75.0 / 79.5 | 1,723 (1,710), +0.8% | 2,593 (2,566), +1.0% | pass |
+| 80-to-isa-r (repeat) | 3,150 | 15 | 75.0 / 79.5 | 1,723, +0.7% | 2,590, +0.9% | pass |
+| 696-to-30c | 3,150 | 30 | 75.1 / 79.2 | 1,908 (1,909), 0.0% | 2,825 (2,845), −0.7% | distances pass; card marked for wheel recontact |
+| 697-to26-30c | 2,600 | 30 | 67.1 / 72.4 | 1,137 (1,159), −1.9% | 1,857 (1,760), +5.5% | pass |
+| 694-to26-isa | 2,600 | 15 | 67.0 / 72.5 | 1,026 (1,038), −1.2% | 1,712 (1,589), **+7.7%** | over the 7% and wheel recontact |
+
+The light ISA total was +8.1% in 1.24 and stays just over the limit. Light-weight acceleration is a little slower than before, 8.2% and 9.6% long to 69 KIAS against 5.5% and 7.0%. Less flap lift leaves more weight on the wheels during the roll, and the nose now comes up sooner.
+
 ## Version 113 results
 
 Three fresh KCDW runway 22 starts in `SR20FE_113` used the installed 6.5° fine stop and 0.074 rolling coefficient with no temporary settings. At 177.8 ft pressure altitude and 14.65°C the interpolated POH targets were **1,710 ft ground roll** and **2,566 ft to 50 ft**. The measured runway slope was approximately −0.12%.

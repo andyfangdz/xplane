@@ -62,6 +62,27 @@ Altitude lost in the recovery and the aileron roll rate through the stall are re
 
 Power-off wings-level breaks are within 1 KCAS of the handbook clean and at 50% flaps and 2.4 KCAS fast at full flaps; turning breaks are within 3 KIAS. The warning leads by 5.5 to 8.7 kt power off, inside the handbook's 5 to 10 kt and above the 5 kt of 23.207 everywhere. Power at 75% lowers the clean break by about 5 KCAS and the 50% break by 6. The only failure is the first clean power-off card: the left wing dropped 22° in the 1.5 s with ailerons neutral, while its repeat dropped 3° and the forward-CG card 2°. The break is asymmetric enough to vary from run to run; with normal use of the controls (the rule's wording) the bank stays inside 15°, but this card holds the controls fixed, so it is reported as a failure of the stricter card criterion. The first power-on card (`air-s-st-f0-pwr`) and the first full-flap and aileron cards were lost to the scripted recovery (it held too much back stick at full power and re-stalled); the recovery now releases to 0.6 below the break stick and eases off within 2° of the stall angle, and those cards were reflown above.
 
+### 1.26 results with the corrected flap lift (sessions SR20FE_FL2 and FL3)
+
+Flap lift, the stalling angle with flaps and the warning angles changed in 1.26, see [airframe](airframe.md#flap-lift-126). Same cards and limits as above, 3,150 lb. The clean card was flown just before the last two settings were final; neither acts with the flaps up.
+
+| Card | Break KIAS / KCAS (POH) | Warning margin, kt | Roll / heading in hold, ° | Height lost, ft | Verdict |
+|---|---|---|---|---|---|
+| 04-st-f0 | 70.1 / 68.1 (71 / 69) | 8.0 | 0.4 / 0.5 | 121 | pass |
+| 74-f50 | 65.1 / 61.8 (64 / 61) | 7.1 | 0.9 / 0.4 | 109 | pass |
+| 75-f50-fwd | 65.5 / 62.3 (67 / 64) | 7.2 | 3.5 / 3.1 | 131 | pass |
+| 70-f100-a | 61.9 / 59.1 (60 / 57) | 6.2 | 0.6 / 0.2 | 94 | pass (+2.1 KCAS) |
+| 72-f100-b (repeat) | 62.0 / 59.3 (60 / 57) | 6.1 | 0.1 / 0.8 | 91 | pass (+2.3 KCAS) |
+| 71-f100-fwd-a | 61.9 / 59.1 (62 / 60) | 6.5 | 7.4 / 1.3 | 130 | pass |
+| 73-f100-fwd-b (repeat) | 62.1 / 59.3 (62 / 60) | 6.3 | 4.3 / 0.2 | 111 | pass |
+| 77-f50-b30 | 69.9 / 67.8 (68 / 66) | 6.5 | 19.1 / 15.4; largest bank 58° | 222 | pass |
+| 76-f100-b30 | 65.9 / 64.9 (63 / 61) | 7.3 | 23.7 / 17.3; largest bank 65° | 267 | pass (+2.9 KIAS, at the edge) |
+| 78-f50-pwr (75%) | 60.3 / 56.3 | 7.4 | 7.4 / 1.2 | 103 | pass |
+
+Break speeds are within 1.5 KCAS of the 1.24 results at each setting. The warning now leads by 6.1 to 8.0 kt with wings level and power off.
+
+A stronger stalling-angle correction, 3.5° at full flaps instead of 2.8°, broke at 57.6 to 58.7 KCAS but was uneven: eight wings-level full-flap stalls rolled 1, 2, 3, 5, 13, 17, 17 and 20°. Eight with 2.8° rolled 0 to 7.4°.
+
 ## Loading and control
 
 Each run requests a fresh calm, daylight air start at 107 KTAS near 6,000 ft pressure altitude. The air-start elevation accounts for the [observed simulator bias](trial.md). Both tanks start at 168 lb. CG readback in inches uses the model's 141.68 in reference plus the reported longitudinal offset in meters divided by 0.0254.

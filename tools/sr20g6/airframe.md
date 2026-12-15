@@ -51,7 +51,7 @@ Up to 1.25, lowering 50% flaps at 95 KIAS with the stick held still pulled 1.7 g
 | 50% (16°) | +0.39 (0.35 to 0.43) | +0.60 | +0.41 |
 | 100% (32°) | +0.69 (0.60 to 0.78) | +0.83 | +0.57 |
 
-The range is the uncertainty of how well a single-slotted flap works at that angle, a general engineering figure and not SR20 data. One scale cannot match both settings, because X-Plane's curve flattens too early. The scale is now 0.70, which fits 50% and leaves full flaps a little weak. The tail's share agrees with the calculation: the flaps take 0.037 of lift coefficient off it at 50%, against 0.031.
+The range is the uncertainty of how well a single-slotted flap works at that angle, a general engineering figure and not SR20 data. [Wind-tunnel measurements](#outside-evidence-for-the-flap-lift) of a similar flap put both settings near the low end of it. One scale cannot match both settings, because X-Plane's curve flattens too early. The scale is now 0.70, which fits 50% and leaves full flaps a little weak. The tail's share agrees with the calculation: the flaps take 0.037 of lift coefficient off it at 50%, against 0.031.
 
 **The stalling angle.** X-Plane also stalls a flapped wing at a lower angle, 17.6° clean against 13.4° with full flaps. The exaggerated lift had been hiding that. With the lift alone corrected the full-flap break rose to 64.3 KCAS against the handbook's 57. The only native control for the stalling angle is a slat. The SR20 has none, so the file carries one as a correction only: no drag, no moving part, only on the flapped stations, 0.98° at 50% and 2.8° at full flaps. X-Plane would run it from the flap handle. The plugin holds it to the flaps' real position, and with the flap motor failed and the handle moved up it stayed with the flaps. A larger 3.5° lowered the break by about another 1 KCAS, but three of eight full-flap stalls then dropped a wing 17° to 20°. With 2.8° the largest of eight was 7.4°.
 
@@ -75,6 +75,25 @@ Three things stay open:
 * The flaps take 4 s to travel fully, the donor's value. No SR20 document found gives it. If the first half took 4 s instead of 2 s, the estimate falls from about 1.5 g to 1.4 g.
 * The flap pitching moment (`_flap1_cm` −0.306) is also the donor's. [AOPA Pilot, November 1996](https://www.aopa.org/news-and-media/all-news/1996/november/pilot/the-next-generation) reports that the SR20 prototypes pitched down with flaps and that production aircraft were changed to reduce it. It gives no figure.
 * Only a flight in the real aircraft, or a pilot who knows it, can say whether 1.35 g is right.
+
+### Outside evidence for the flap lift
+
+Public sources looked up after 1.26 was flown. None was used to set it. **They support the size of the flap lift. None gives a figure for the pull itself.**
+
+| Source | What it says | Up to 1.25 | 1.26 |
+| --- | --- | --- | --- |
+| [NACA Report 732](https://ntrs.nasa.gov/api/citations/19930091811/downloads/19930091811.pdf), figure 13: tunnel test of a 23012 section with a slotted flap of 0.2566 chord | Read by eye, the flap works at 0.72 to 0.74 of theory at 16° and 0.57 to 0.62 at 32°. Through `flap_lift.py` that is +0.35 to +0.36 and +0.56 to +0.62 of wing lift coefficient | +0.60 and +0.83, far too much | +0.41 and +0.57: about 15% over at 50%, inside at full flaps |
+| [Cirrus SR20/SR22 Flight Operations Manual](https://befa.org/wp-content/uploads/2021/04/FOM-SR20-and-SR22-Avidyne.pdf), 2007, p. 3-30 | After rotation, about 7.5° nose up in the SR20 to reach VX or VY | Holding 7.5° with 50% flaps settles near 73 KIAS | Settles near 80 KIAS. The handbook's 50 ft speed is 81 |
+| The same page, first 50 ft | The same 7.5°; the takeoff profile on p. 3-32 gives 7.5° to 10° for both models | 7.7° on average from 10 to 50 ft | 9.8° |
+| The same manual, p. 4-3 | A landing attitude of 5° to 7.5° for a power-off stall | Full-flap break at 7.0° | At 8.9° to 9.7° |
+| [Instructor edition](https://befa.org/wp-content/uploads/2021/04/FOM-Instructor-Perspective.pdf), 2013, p. 3-71 | Not compensating for ballooning when lowering flaps is a common pilot error | Balloons | Balloons less |
+| [Aero-News flight test of an SR22](https://www.aero-news.net/index.cfm?do=main.textpost&id=fe0efd40-64d6-4cd5-89c1-ce0e24be9a1b), 2004 | Hardly any trim change with the first notch, clearly more with the second | First step by far the larger, 0.46 of stick travel or more | First step still the larger, 0.20 against 0.15 |
+
+The two settling speeds are estimates from the steady climb cards (87 KIAS at +3.5° and +5.9°), not flown. The attitude rows are weak evidence either way. They are rules of thumb for an earlier, lighter SR20, and they depend on the angle at which the wing is set on the fuselage as much as on the flaps. Two of the three sit closer to the old model.
+
+The Aero-News remark points at something still open. The real aircraft seems to react less to the first notch than to the second, and 1.26 does the opposite. A flap pitching moment that acts mostly at half flaps, or a slower first half of the travel, could produce that. Nothing found says which.
+
+Large pitch-ups with flaps are real in light aircraft. A [Florida Tech flight test of seven types](https://docs.lib.purdue.edu/jate/vol9/iss2/7/) reports pitch-ups of more than 30° within 5 s of lowering them. The abstract does not name the types, and the full paper could not be read here. A strong pull is therefore not wrong by itself.
 
 ## Landing gear
 

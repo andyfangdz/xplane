@@ -168,11 +168,11 @@ class Pilot:
                 pitch += .13*(1-throttle/max(.01, self.reduce)) + .013*max(0, self.speed-s["kias"])
                 if h < 9:
                     pitch += .04*max(0., 2-s["pitch"])*limit((9-h)/7, 0., 1.)
-            pitch = limit(pitch, -.45, .62)
-            if s["pitch"] > 7:
-                pitch -= .1*(s["pitch"]-7)
+            pitch = limit(pitch, -.45, .9)
+            if s["pitch"] > 8:
+                pitch -= .1*(s["pitch"]-8)
             s["target_gamma"] = gamma
-            return (limit(pitch, -.5, .65), roll, yaw, throttle, 0., 0.)
+            return (limit(pitch, -.5, .9), roll, yaw, throttle, 0., 0.)
         elapsed = s["time"] - self.contact
         pitch = limit((self.elevator+.18)*max(0, 1-elapsed/2.5) - .012*s["Q"], -.15, .45)
         yaw = limit(.042*heading - .026*s["R"], -.5, .5)

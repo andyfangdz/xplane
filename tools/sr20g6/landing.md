@@ -43,6 +43,19 @@ Acceptance: by the maximum-braking technique the **ground roll within 5%** and t
 
 All four pass. The ISA point was in the fit (rolling brake coefficient 0.26); 0 and 30 °C are hold-outs, with a roll-error spread of 2.3 points. On the merged build with the 0.75 static hold (`r124b`, `r-air-e-la-max-isa`) the ISA card gave 866 ft (+1.0%) and 2,596 ft total (−1.8%). Before 1.24 the same technique stopped in 378 ft (−56%) at the old coefficient.
 
+### 1.26 flap lift
+
+With the corrected [flap lift](airframe.md#flap-lift-126) the approach needs about 3° more nose-up and the flare more back stick. The scripted pilot stopped at 0.62 of travel and arrived at 370 fpm (`SR20FE_FL2/43-la-isa-max`). It may now use 0.9 and hold 8° instead of 7°. Full flaps and maximum braking, 3,150 lb (`SR20FE_FL3`):
+
+| Card | OAT, °C | Roll, ft (handbook) | Total, ft (handbook) | Status |
+|---|---|---|---|---|
+| 693-la-isa | 15 | 896 (857), +4.5% | 2,608 (2,644), −1.4% | pass |
+| 81-la-isa-r (repeat) | 15 | 897, +4.6% | 2,607, −1.4% | pass |
+| 698-la-30c | 30 | 945 (902), +4.8% | 2,690 (2,727), −1.4% | distances pass; card marked for a bounce |
+| 66-la-f50, flaps 50%, 82 KIAS, before the 8° change | 15 | 1,000 (1,091), **−8.3%** | 2,846 (2,810), +1.3% | roll over the 5% |
+
+The full-flap roll is about 20 ft longer than in 1.24 because the aircraft touches down about 1 kt faster. The flaps 50% landing had not been flown with maximum braking before, so there is no earlier figure to compare.
+
 ## Measured results before 1.24
 
 **Version 1.17 stopped 2,572 ft beyond the 50 ft crossing, including 817 ft on the ground.** The following runs used a calibrated pedal setting of 0.13 at the default aircraft settings of each version. These individual flights do not establish repeatability on a single build.

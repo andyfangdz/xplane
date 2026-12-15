@@ -110,29 +110,33 @@ class TakeoffTest(unittest.TestCase):
         self.assertEqual(log["status"], "rejected")
         self.assertEqual(log["rejections"], ["wheel recontact", "engine"])
 
+    @staticmethod
+    def stick(state, rotating, dt=.04, weight=3150, **change):
+        usual = card.SPEEDS[weight] | change
+        return card.pilot(state, rotating, usual["climb_pitch"], dt, usual["crossing"], usual["feed"], usual["lift"])["pitch"]
+
     def test_distance_at_book_liftoff_speed(self):
         rows = [dict(kias=60., ft=1000.), dict(kias=68., ft=1100.), dict(kias=70., ft=1150.)]
         self.assertAlmostEqual(card.distance_at_speed(rows, 69.), 1125.)
         self.assertIsNone(card.distance_at_speed(rows, 75.))
 
-    def test_light_weight_feed_forward_only(self):
-        self.assertEqual(card.SPEEDS[3150]["feed"], .145)
-        s = dict(time=5., pitch=-1., Q=0., stick_pitch=.5, bank=0., P=0., R=0., kias=65., error_deg=0., lateral_m=0.)
-        heavy = card.pilot(s, 2., dt=.1)["pitch"]
-        light = card.pilot(s, 2., dt=.1, feed=card.SPEEDS[2600]["feed"])["pitch"]
+    def test_light_weight_pulls_harder(self):
+        s = dict(time=5., pitch=-1., Q=0., stick_pitch=.6, bank=0., P=0., R=0., kias=65., error_deg=0., lateral_m=0.)
+        heavy, light = (self.stick(s, 2., dt=.1, weight=w) for w in (3150, 2600))
         self.assertGreater(light, heavy)
+
     def test_pilot_ignores_contact_bounce_and_limits_pitch_rate(self):
         state = dict(time=0, wheels=2, kias=71., pitch=-1.7, bank=0., P=0., Q=1.3, R=0.,
                      error_deg=0., lateral_m=0., stick_pitch=0.)
         for i in range(170):
             sec = i*.03
             state.update(time=sec, pitch=-1.7 + 1.3*sec, kias=71 + 2*sec)
-            stick = card.pilot(state, 0., dt=.03)["pitch"]
-            self.assertEqual(stick, card.pilot(dict(state, wheels=0), 0., dt=.03)["pitch"])
+            stick = self.stick(state, 0., dt=.03)
+            self.assertEqual(stick, self.stick(dict(state, wheels=0), 0., dt=.03))
             self.assertLessEqual(abs(stick - state["stick_pitch"]), .54*.03 + 1e-9)
             state["stick_pitch"] = stick
-        state.update(pitch=5., kias=81, Q=0., stick_pitch=.145)
-        self.assertLess(card.pilot(state, 0., 5.)["pitch"], card.pilot(state, 0., 7.)["pitch"])
+        state.update(pitch=5., kias=81, Q=0., stick_pitch=.33)
+        self.assertLess(self.stick(state, 0., climb_pitch=5.), self.stick(state, 0., climb_pitch=7.))
 
     def test_nonstandard_rotation_is_diagnostic(self):
         log = dict(settling=[], runup=[], trace=[], version=110)

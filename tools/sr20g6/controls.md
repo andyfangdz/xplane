@@ -66,4 +66,16 @@ Steady-heading sideslips, 23.177 (rudder in quarter steps, bank and elevator hol
 
 Sideslip, bank and aileron grow steadily with rudder in both, so there is no reversal, and full rudder (20°) is reached before the aileron stop; the slip is rudder-limited. The scripted pilot's proportional heading hold let the heading drift up to 8.7° at full rudder, which the card reports separately (`heading_drift`) and does not count as a reversal.
 
-Pitch trim change with flaps and in a go-around (`air-h4-trim`): 0.46 of stick travel forward from clean to 50% flaps, 0.20 more to full flaps, 0.10 forward in a full-power go-around; with the stick fixed, 50% flaps raise the nose 9.6° in 2 s at 1.74 g. No book figure exists; details and the source of the moment in [airframe](airframe.md#pitch-change-with-flaps-124-characterisation-only).
+Pitch trim change with flaps and in a go-around (`air-h4-trim`): 50% flaps with the stick still raised the nose 9.6° in 2 s at 1.74 g. That was a fault of the flap lift, corrected in 1.26 to 2.9° and 1.35 g. Figures and reasons are in [airframe](airframe.md#flap-lift-126).
+
+### Results with the 1.26 flap lift
+
+| Card (`SR20FE_FL2`, `FL3`) | Right, s | Left, s | Limit, s | Peak roll rate, °/s | Adverse sideslip, ° |
+|---|---|---|---|---|---|
+| 46-roll-takeoff, rudder free | 4.00 | 3.96 | 5 | 17.9 | 3.8 / 3.3 |
+| 67-roll-approach-c, rudder against the sideslip (`--coordinate`) | 3.83 | 3.81 | 4 | 19.0 | 2.9 / 2.4 |
+| 68-roll-approach, rudder free | **4.10** | 3.94 | 4 | 17.8 | 3.8 / 2.9 |
+
+Rolls with flaps are about 0.3 s slower than in 1.24. With less flap lift the wing flies at a higher angle, the ailerons yaw the aircraft more and the sideslip slows the roll. In the approach configuration one direction now misses 4 s with the rudder free. The rule allows a favorable combination of controls, and with rudder against the sideslip both directions pass, so the card is to be judged with `--coordinate`.
+
+A full-flap sideslip to full rudder (`48-slip-f100`) held 10.8° of sideslip at 5.3° of bank with 0.65 of the aileron, 232 fpm of extra sink and no reversal.

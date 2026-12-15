@@ -254,3 +254,30 @@ The light ISA takeoff is over the 7% limit and its card also recorded a wheel to
 The simulator's own messages, such as airspace ahead, are no longer a step of the key while an aircraft message is listed. They show on the same key when none is. No dataref gives them, so they cannot join the aircraft's list.
 
 The alerts drill passed on a trial copy (`SR20FE_AL2`), which also swapped the window with NRST and back. 109 model, 114 plugin and 6 window tests pass, with 151 tool tests, the 112 scripted scenarios and the contract test. 1.25 changes nothing else.
+
+## Addendum · flap lift, 1.26
+
+**15 December 2026.** The owner questioned the 1.74 g pull on lowering 50% flaps, which 1.24 had recorded without an explanation. It was a fault of this model. An early build had raised the flap lift by 18% to reach the handbook's full-flap stall speed. X-Plane puts most of a flap's lift into the first 20° of travel, so at 50% the flaps gave about half as much lift again as this wing can. A calculation from the planform, now in [`flap_lift.py`](../../tools/sr20g6/flap_lift.py) with its own tests, gives the right amount.
+
+| Lowering 50% flaps at 95 KIAS | 1.24 | 1.26 |
+| --- | --- | --- |
+| Stick still for 2 s | 1.74 g, nose up 9.6° | 1.35 g, nose up 2.9° |
+| Stick to hold level | 0.46 of travel forward, not steady after 40 s | 0.20 forward, steady in 17 s |
+| Height gained | 326 ft | 73 ft |
+
+The stall speed needed another remedy, because X-Plane also makes a flapped wing stall at too low an angle. The aircraft file now gives part of that angle back, in the form of a slat without drag or moving parts. The real aircraft has none. The plugin keeps it in step with the flaps. [Airframe](../../tools/sr20g6/airframe.md#flap-lift-126) has the reasoning and the figures.
+
+What it did to the rest:
+
+* **Stalls** still break within 3 kt of the handbook at every flap setting, and no wings-level stall rolled more than 7.4°. The warning was refitted and leads by 6.1 to 8.0 kt.
+* **Climbs** with flaps are 20 fpm below and 13 fpm above the tables. **Glides** with flaps changed by 0.2 or less in ratio.
+* **Takeoffs** at full weight are within 1% of the handbook. The light ISA takeoff is still over the limit, +7.7% to 50 ft. **Landings** with full flaps are +4.5% to +4.8% on the roll, close to the 5% limit. A first flaps 50% landing with maximum braking rolled 8.3% short. The scripted pilot's stick and attitude had to be set again for the new wing; the aircraft was not adjusted to these cards.
+* **Rolls** with flaps take about 0.3 s longer. The approach roll passes the 4 s limit with rudder used against the sideslip, and misses it by 0.1 s in one direction with the rudder free.
+
+No Cirrus figure was found for the pitch change, so 1.35 g is what follows from the flap lift and not a match to the aircraft. The flap travel time, 4 s, is still the donor's and affects it.
+
+Flown on a trial copy built from this source, sessions `SR20FE_FL2` and `FL3`. 109 model, 115 plugin and 6 window tests pass, with 154 tool tests, the 112 scripted scenarios and the contract test. The checklist drill passed on the build before the last stall setting. With the flap motor failed and the handle moved up, the stalling-angle correction stayed with the flaps.
+
+**Outside evidence.** Public sources were checked after the change. A NACA tunnel test of a similar slotted flap, put through the same calculation, gives +0.35 to +0.36 at 50% and +0.56 to +0.62 at full flaps. 1.26 has +0.41 and +0.57, 1.24 had +0.60 and +0.83. Cirrus's operations manual lists ballooning with flaps as a common pilot error. Its recommended climb attitude fits the steady climb better than before and the first 50 ft less well. One flight test found almost no trim change with the first notch, which 1.26 does not reproduce. No source gives the pull in g. [Airframe](../../tools/sr20g6/airframe.md#outside-evidence-for-the-flap-lift) has the comparison.
+
+**Installed.** 1.26 replaced 1.24 in the aircraft folder on 15 December 2026, with the aircraft file and plugin identical to the trial copy. Session `SR20FE_I126` then checked the installed copy. The electrical and crew-alert cards passed, the idle card ran to the end, and the trim card repeated the trial at 1.35 g and 2.9° nose up.

@@ -43,11 +43,15 @@ LOADINGS = {3150: LOADING, 2600: {"stations": [200, 0, 0], "fuel": [108, 108]}}
 # feed: the pilot's fixed back-stick share during rotation. At 2,600 lb with
 # only the pilot aboard (forward centre of gravity) 0.145 held the nose
 # down until 73 KIAS (SR20FE_SQ2 air-p-to-2600-*).
-SPEEDS = {3150: dict(liftoff=75, crossing=81, rotate=71., feed=.145),
-          2600: dict(liftoff=69, crossing=75, rotate=61., feed=.35)}
+# lift: more back stick until the climb attitude blends in.
+# climb_pitch: the attitude flown to 50 ft. Since 1.26 the wing needs about 2
+# degrees more nose-up at 50% flaps and its flaps raise the nose less. The
+# earlier stick (0.145, 0.35) and attitude (5.15) held the nose down until 80
+# KIAS (SR20FE_FL2 40-to-isa). At 2,600 lb the climb is about 2 degrees steeper.
+SPEEDS = {3150: dict(liftoff=75, crossing=81, rotate=71., feed=.33, lift=.12, climb_pitch=7.3),
+          2600: dict(liftoff=69, crossing=75, rotate=61., feed=.50, lift=.15, climb_pitch=9.)}
 FEET = 1 / .3048
 ROTATION = 71.
-CLIMB_PITCH = 5.15
 FIELD_FT = 171.
 # Distance acceptance in percent: ground roll, then distance over 50 ft. See takeoff.md.
 LIMITS = dict(roll_ft=5., total_ft=7.)
@@ -132,7 +136,7 @@ def smoothstep(u):
     return u*u*(3-2*u)
 
 
-def pilot(s, rotating, climb_pitch=CLIMB_PITCH, dt=.04, crossing=81., feed=.145):
+def pilot(s, rotating, climb_pitch, dt, crossing, feed, lift):
     # Positive yaw commands right rudder. Heading control alone cannot remove
     # displacement from the runway centerline, hence the small track intercept.
     yaw = .28 - .0024*min(85, s["kias"]) - .095*(s["error_deg"] +
@@ -148,12 +152,12 @@ def pilot(s, rotating, climb_pitch=CLIMB_PITCH, dt=.04, crossing=81., feed=.145)
         blend = smoothstep((elapsed-1.9)/1.5)
         goal = rotation + (climb-rotation)*blend
         desired = smoothstep((elapsed+.04)/.65)*(
-            feed + .045*(goal - s["pitch"]) - (.025-.007*blend)*s["Q"])
+            feed + lift*(1-blend) + .045*(goal - s["pitch"]) - (.025-.007*blend)*s["Q"])
         pitch = s["stick_pitch"] + clamp(desired - s["stick_pitch"], .54*max(0., min(.10, dt)))
-    # Up to 0.7 of back stick: at 2,600 lb with only the pilot aboard (forward
+    # Up to 0.9 of back stick: at 2,600 lb with only the pilot aboard (forward
     # centre of gravity) 0.40 did not lift the nose before 73 KIAS (SR20FE_SQ1
-    # air-to-2600-isa); 3,150 lb rotations never use more than 0.3.
-    return dict(yaw=clamp(yaw, .9), roll=clamp(roll, .45), pitch=clamp(pitch, .70))
+    # air-to-2600-isa).
+    return dict(yaw=clamp(yaw, .9), roll=clamp(roll, .45), pitch=clamp(pitch, .90))
 
 
 def set_pressure(api, qnh):
@@ -250,7 +254,7 @@ def fly(api, log, origin):
             return
         speeds = SPEEDS[log.get("weight_lb", 3150)]
         inputs = s["commands"] = pilot(s, rotating, log["pilot"]["climb_pitch"], s["time"] - previous,
-                                       speeds["crossing"], speeds["feed"])
+                                       speeds["crossing"], log["pilot"]["feed"], log["pilot"]["lift"])
         previous = s["time"]
         for axis, value in inputs.items():
             if abs(value - s["stick_" + axis]) > .004:
@@ -320,9 +324,9 @@ def run(api, args, log):
     weight = log.setdefault("weight_lb", getattr(args, "weight", 3150))
     log.setdefault("expected_pa_ft", pressure_altitude(getattr(args, "qnh", 1013.25)))
     rotate = SPEEDS[weight]["rotate"]
-    log["pilot"] = dict(rotate_kias=getattr(args, "rotate_kias", None) or rotate,
-                        climb_pitch=getattr(args, "climb_pitch", CLIMB_PITCH))
-    log["pilot_variant"] = log["pilot"] != dict(rotate_kias=rotate, climb_pitch=CLIMB_PITCH)
+    usual = dict(rotate_kias=rotate, **{k: SPEEDS[weight][k] for k in ("climb_pitch", "feed", "lift")})
+    log["pilot"] = {k: v if getattr(args, k, None) is None else getattr(args, k) for k, v in usual.items()}
+    log["pilot_variant"] = log["pilot"] != usual
     t.load(api, args, log)
     api.require_datarefs([*REFS.values(), *c.FOREIGN, c.FLAPS, PUMP])
     # Opening the valve drops line pressure, so restore the valve before the brake.
@@ -398,7 +402,9 @@ def main():
     parser.add_argument("--set", action="append", metavar="DATAREF=VALUE",
                         help="Temporary tunable value as in trial.py, diagnostics only")
     parser.add_argument("--rotate-kias", type=float, help="Pilot rotation cue, diagnostic variants")
-    parser.add_argument("--climb-pitch", type=float, default=CLIMB_PITCH, help="Pilot pitch reference, diagnostic variants")
+    parser.add_argument("--climb-pitch", type=float, help="Pilot pitch reference, diagnostic variants")
+    parser.add_argument("--feed", type=float, help="Pilot's fixed back stick, diagnostic variants")
+    parser.add_argument("--lift", type=float, help="Pilot's extra back stick during rotation, diagnostic variants")
     parser.add_argument("--weight", type=int, choices=sorted(LOADINGS), default=3150, help="Handbook table weight, lb")
     parser.add_argument("--qnh", type=float, default=1013.25,
                         help="Altimeter setting, hPa; lower values raise the field's pressure altitude")
@@ -409,8 +415,10 @@ def main():
     if args.rolling_co is not None and not .01 <= args.rolling_co <= .08:
         parser.error("Rolling friction must be .01 to .08")
     rotate = SPEEDS[args.weight]["rotate"]
-    if args.rotate_kias is not None and not rotate <= args.rotate_kias <= rotate + 4 or not 4 <= args.climb_pitch <= 10:
+    if args.rotate_kias is not None and not rotate <= args.rotate_kias <= rotate + 4 or args.climb_pitch is not None and not 4 <= args.climb_pitch <= 10:
         parser.error("Pilot variants require rotation within 4 kt above the cue and a pitch reference of 4–10 degrees")
+    if any(v is not None and not 0 <= v <= .75 for v in (args.feed, args.lift)):
+        parser.error("Pilot's back stick must be 0 to .75")
     if not 800 <= args.qnh <= 1050:
         parser.error("Altimeter setting must be 800 to 1050 hPa")
     args.baseline = False

@@ -4,8 +4,9 @@ The wing and stabilizer panels are the aircraft file's (feet). Flap and elevator
 deflection turn the local camber line. A lattice has no viscosity, so the
 deflection is scaled by an effectiveness. Typical single-slotted flaps manage
 about 0.8 at 16 degrees and 0.68 at 32 degrees; these are general engineering
-values, not SR20 data, and are uncertain by about 0.08. Run it to print the
-increments airframe.md quotes.
+values, not SR20 data, and are uncertain by about 0.08. NACA Report 732, figure
+13, reads as 0.72 to 0.74 and 0.57 to 0.62 for a slotted flap of 0.2566 chord.
+Run it to print the increments airframe.md quotes.
 """
 from math import cos, pi, radians, sin, tan
 

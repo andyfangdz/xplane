@@ -70,7 +70,7 @@ At and below ISA nothing is written. On a cold day full throttle is right, but a
 
 ## The airframe
 
-One value changed. Flap drag (`acf/_flap1_cd`) went from the donor's 0.048 to 0.0585. With handbook power the flaps 50% and 100% fit cards were 17 and 55 fpm above the tables. They are now 14 below and 13 above.
+One value changed. Flap drag (`acf/_flap1_cd`) went from the donor's 0.048 to 0.0585. With handbook power the flaps 50% and 100% fit cards were 17 and 55 fpm above the tables. They are now 14 below and 13 above. The smaller flap lift of 1.26 leaves them at 20 below and 13 above (`SR20FE_FL3`).
 
 Body drag, the wing, the propeller and the rolling coefficient are as in 1.19. With handbook power they reproduce the cruise and clean climb tables, so the earlier fit of the airframe stands.
 
