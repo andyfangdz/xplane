@@ -190,3 +190,59 @@ The 1.22 candidate is a trial copy beside the installed 1.20 aircraft.
 * **Not covered.** Each state was pictured once. The lean-assist, declutter, exceedance, fuel and weight-and-balance pages were checked in offline renders only. Frame cost was not measured. The Perspective+ figures print gauge frames in gray; white hairlines were kept, as on the earlier Perspective. The DA40 and C182 pages were not restyled or compared with pictures of their own units in this round.
 
 **Installed 14 December 2026.** At the owner's request 1.23 replaced the installed 1.22 aircraft. The installer rebuilt it from this source and produced the same plugin file as the trial copy flown in `SR20FE_EIS1`. The engine condition file and the aircraft's GTN settings file were carried over from the 1.22 folder, which is kept as a backup outside the simulator. A check session on the installed aircraft, `SR20FE_I123`, loaded it as 1.23, passed the cold electrical card and pictured the display pages, both reversionary displays and every window. The session quit cleanly and the harness verified the installation.
+
+## Addendum · alerts, failures, handling and cockpit, 1.24
+
+**15 December 2026.** The owner asked for the improvements on this map except the avionics (27) and anything that needs hand flying. All flying was done by scripted cards in hidden sessions (`SR20FE_SQ1` to `SR20FE_SQ7`) on trial copies.
+
+| Finding | State in 1.24 |
+| --- | --- |
+| 3 idle glide | Measured. Idle was worse than a dead engine; corrected |
+| 4 engine-out glide | Re-flown steady: 8.91:1 at 100 KIAS against about 9:1. The 0.38 ratio is still a fit |
+| 5 compensating fits, 7 rolling resistance | Corrected: less propeller thrust at takeoff speeds, rolling coefficient 0.074 to 0.03 |
+| 6 brakes | Corrected for maximum braking. The schedule is a fit, not a brake model |
+| 8 stalls, 9 control throws | Flown: 13 stall cards, rolls and sideslips |
+| 10 donor values | Flap and go-around trim change measured, no reference. Flap travel time, roll and yaw trim times and gear values are still the donor's |
+| 12 oil pump, 13 alternate air, 14 time acceleration, 15 and 16 foreign writers, 19 lean assist, 20 unpause | Corrected |
+| 17 starts, 18 magnetos | Modelled, within the limits below |
+| 21 CAS, 22 OIL PRESS, 23 engine-data loss | Built |
+| 24 buses and breakers, 25 ALT 1 voltage | The buses and the 27.7 V setting came in 1.21. 1.24 gives every breaker a consequence where X-Plane has one, and adds the 3-D panel |
+| 26 MD302 | Own power, battery, start-up and failure. Its setting knob is still not clickable |
+| 30 acceptance limits, 31 weak tests | Takeoff and landing now 5% roll and 7% total. 112 scripted scenarios run on the built plugin without a simulator |
+| 1 and 2 hold-out points, 11 plugin off | Cards in 1.20 covered the first two. No flight was made with the plugin off |
+
+**Alerts.** The PFD has a [crew alerting window](../../tools/sr20g6/cas.md): 29 messages, flashing until acknowledged on softkey 12, with a chime, and an Alerts window. Both were redrawn against the figures in the Garmin guides. 40 scenarios check the limits, delays, order and losses offline. A simulator drill (`SR20FE_AL1`) passed and pictured both windows on the normal PFD and the message window on the reversionary one. Opening any of the simulator's own PFD windows used to remove the messages and the percent power field; both now stay.
+
+**Failures** ([condition](../../tools/sr20g6/condition.md)). A failed oil pump now takes seconds to lose pressure and minutes to damage the engine. Alternate air costs power. An engine short of fuel or flooded does not catch. One dead magneto or plug shows on its side of the check. A tank surges before it runs dry. Damage rates and flooding limits are estimates.
+
+* Flooding: a cold engine given 12 s of prime fired weakly, did not catch and stood still about two seconds after the starter was released. The handbook's clearing crank cleared it in about two seconds. It then started with the mixture brought in on the first firing, and in a second run five seconds into the crank. At cutoff the simulator's engine fires without speeding up, so the tachometer gives no cue for the mixture.
+* Time acceleration: engine hours and oil use per simulated second were equal at 1x and at 3.2x.
+* One tank run dry: the engine stopped after 303 s and ran again 8 s after changing tanks with the boost pump on.
+* Oil pump failed in cruise, on an engine an earlier card had worn to three quarters of its power: 44% power before, 41% after seven minutes. With full power then asked for, it could not hold altitude after 10.7 minutes and seized at 15.0, and the propeller stopped within a second.
+
+**Takeoff and landing** ([takeoff](../../tools/sr20g6/takeoff.md), [landing](../../tools/sr20g6/landing.md)). Errors against the handbook, roll and total:
+
+| Card | 1.23 | 1.24 |
+| --- | --- | --- |
+| Takeoff 3,150 lb, ISA | −8.4%, −7.0% | −2.7% to +0.9%, −0.4% |
+| Takeoff 3,150 lb, 0, 20, 40 °C | not flown | +2.0%, −2.9%, −1.2%; total +1.0%, −0.9%, −2.8% |
+| Takeoff 2,600 lb, ISA and 30 °C | not flown | −3.5% and −3.0%; total **+8.1%** and +5.7% |
+| Landing, maximum braking, ISA | −55.9%, −20.5% | +1.0% to +4.7%, −1.8% to +2.7% |
+
+The light ISA takeoff is over the 7% limit and its card also recorded a wheel touching again after lift-off. Several heavier cards recorded the same from the scripted pilot's slow rotation.
+
+**Glide.** At idle the aircraft glided worse than with the engine dead, 8.22 against 8.91 to 1. The idle ratio now follows engine size, an estimate. Idle at 100 KIAS gives 9.00, at 89 KIAS 9.59 and at 84 KIAS with 50% flaps 8.99. At 78 KIAS with full flaps it gives 8.21. No handbook idle glide exists to compare with.
+
+**Handling** ([stalls](../../tools/sr20g6/stalls.md), [controls](../../tools/sr20g6/controls.md)). Power-off stalls break within 1 KCAS of the handbook clean and at 50% flaps and 2.4 KCAS fast at full flaps. The warning leads by 5.5 to 8.7 kt. One clean card dropped a wing 22° with the controls fixed and its repeat 3°. Rolls take 3.6 to 3.7 s against certification limits of 4 and 5 s. Full rudder holds about 10.5° of sideslip at 5° of bank without reversal. Lowering 50% flaps with the stick fixed pitches up 9.6° and reaches 1.74 g within two seconds. That is a large change, there is nothing to compare it with, and it was not tuned.
+
+**Engine at idle and starting.** The simulator's automatic start ran into the new start rules and took 49 s. It is now exempt and catches in 2 s. Warm idle is 705 RPM with all lights on and 750 with them off, which the electrical load accounts for. The handbook range is 700 to 750. Three faults turned up only in flight. A flooded engine kept turning after the starter was released, a seized one went on windmilling at 2,800 RPM, and X-Plane's own wear-out ended an engine without oil in under five minutes whatever the model said. All three are corrected.
+
+**Cockpit.** All 47 breakers are clickable on the console and each was pulled and reset in the simulator. Every control the handbook checklists use has a working click target except the standby altimeter knob. A checklist card runs cold and dark to shutdown: it passed on the last build.
+
+**Frame cost.** Measured parked with the engine page open: 1.29 ms a frame with the plugin on, against 1.36 ms for 1.23 in the same session. With only the engine strip on the MFD it is 0.35 ms.
+
+**Offline.** 108 model, 113 plugin and 6 window tests pass, with 151 tool tests, the 112 scripted scenarios and the contract test on the built plugin. Clippy is clean.
+
+**Not covered.** Nobody has heard the chime: the sessions run without sound. Mouse reach, VR and how any of it feels by hand were not checked. Takeoff at pressure altitude was not flown, because the simulator ignored the pressure setting. The frame cost was measured before the last engine fixes.
+
+**Installed 15 December 2026.** At the owner's request 1.24 replaced the installed 1.23 aircraft. The installer rebuilt it from this source and produced the same plugin file as the trial copy flown in `SR20FE_AL1`. The engine condition file and the aircraft's GTN settings file were carried over from the 1.23 folder, which is kept as a backup outside the aircraft folder. A check session on the installed aircraft, `SR20FE_I124`, loaded it as 1.24, passed the cold electrical card and the alerts drill, ran the idle card and pictured the display pages, both reversionary displays and every window. During X-Plane's own startup something cleared the throttle and propeller overrides once, in two launches of two. The plugin logged it as another writer, stood the governor down and took the overrides back. Later flight loads did not repeat it. What clears them was not found.
