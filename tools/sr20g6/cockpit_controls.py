@@ -125,7 +125,7 @@ class _Mesh:
         return f"\tATTR_manip_command\thand\t{cmd}\t{title}\n" + self.draw(start)
 
 
-def clicks(obj):
+def clicks(obj, panel=None):
     m = _Mesh(obj)
     m.add("TRIS\t1290 96\n", m.target("sr20g6/field/fuel_release", "Lift OFF release",
           [(-27,10,-15), (-14,10,-28), (-1,10,-15), (-14,10,-2)]))
@@ -161,6 +161,9 @@ def clicks(obj):
           m.target("sim/flight_controls/door_toggle_3", "Baggage door",
                    [(93,-22,520), (93,40,520), (105,40,585), (105,-22,585)]) +
           "\tATTR_manip_none\n")
+    if panel is not None:
+        # One invisible target per breaker cap (breaker_panel.py).
+        m.obj = m.obj.rstrip("\n") + "\n" + panel.targets(m)
     return m.finish()
 
 

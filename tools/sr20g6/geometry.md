@@ -113,6 +113,36 @@ exterior object's origin. They are hidden when the plugin's parked signal is
 off. The dedicated `sr20g6/field/check_*` commands open the window. The
 original sample and dipstick commands preserve window visibility.
 
+## Breaker panel
+
+The donor console models a four-strip breaker panel with SR22 legends
+and fixed caps on the left side of the centre console.
+`tools/sr20g6/breaker_panel.py` makes it the SR20's while converting:
+
+* **Positions.** The 47 breakers and their column and row come from the
+  electrical model's table (`crates/sr20g6-core/src/elec/mod.rs`), the
+  AMM panel order. The tool measures the donor's 47 cap buttons, maps
+  each to its legend cell through the atlas, and fits one straight line
+  per strip (the four strips are not exactly parallel; residuals under
+  0.3 mm). Pitch along a strip is about 16 mm.
+* **Caps.** Every donor cap triangle in the console batch is collapsed
+  to a point. One donor cap (button, stem and nut, at the old A/C COMPR
+  position) is copied to each SR20 position. Button and stem move about
+  6 mm out along the cap axis with `sr20g6/field/cb_<key>_open`; the nut
+  stays. Numbers are written in fixed notation.
+* **Legends.** In `int1.png` every legend cell is replaced by a blank
+  cell of the same shade from the donor strip, then lettered from the
+  same table in Arial Bold at the donor's size and grey. The lit and
+  normal maps carry nothing there and are unchanged.
+* **Clicks.** The cockpit object (the one the ACF flags for clicks) gets
+  one invisible 13 mm square per cap, 2 mm in front of it, running
+  `sr20g6/field/cb_<key>`. `cockpit_audit.py` lists them.
+
+`tests/test_breaker_panel.py` checks the layout, the console edit
+(animation per breaker, table counts, no exponent numbers) and the click
+targets against the stock SR22. `breaker_card.py` and `breaker_shot.py`
+pull breakers in the simulator and picture the panel.
+
 ## Checks and remaining differences
 
 Set `SR20_STOCK_ACF` to the stock ACF path and run

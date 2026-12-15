@@ -20,3 +20,50 @@ Positive surface angles are trailing-edge down for the elevator and ailerons and
 ## Pitch trim with a centered stick
 
 Run `python tools/sr20g6/trim_card.py --port 8097 --out NEW_DIRECTORY` in the disposable harness. The two independent starts use 6,000 ft, nominal 2,600 lb and pitch trim −0.017. Each holds the pilot axes at zero and changes trim briefly by 0.10 in one direction. Look at the actual elevator angles, pitch rates and airspeed drift before, during and after each step. The results show how the simulator maps reversible trim with fixed input. Use the [force measurement procedure](forces.md) to compare independently measured grip-force data.
+
+## Handling cards (1.24)
+
+`maneuvers.py` flies scripted manoeuvres on the pilot axes only (yoke, pedals, throttle, flap handle). Stalls are described in [stalls](stalls.md). The other modes:
+
+```powershell
+python tools/sr20g6/maneuvers.py roll --config cruise|takeoff|approach --port 8097 --out NEW_DIR
+python tools/sr20g6/maneuvers.py slip --flaps 0|100 --port 8097 --out NEW_DIR
+python tools/sr20g6/maneuvers.py trim --trim 0.05 --port 8097 --out NEW_DIR
+```
+
+* **roll**: stabilise in a coordinated 30° bank at the configuration's speed and power (cruise: clean, 120 KIAS; take-off: 50% flaps, 81 KIAS, full power; approach: full flaps, 78 KIAS, power for level flight), then full aileron the other way, rudder free (or `--coordinate`), elevator holding level flight; time to 30° the other side, both directions. Adverse yaw is the largest sideslip toward the rising wing during the roll.
+* **slip**: stabilise at the flap setting's approach speed, then hold heading with bank against rudder steps of 0, ¼, ½, ¾ and full, elevator holding speed and power fixed. Each step averages the last 5 s of 9.
+* **trim**: stick-fixed response to flaps 0→50% at 95 KIAS and 50→100% at 90 KIAS (8 s each), then an idle full-flap descent at 78 KIAS followed by full power over 3 s with the stick fixed (go-around), then the stick needed to hold 81 KIAS.
+
+Acceptance:
+
+| Item | Rule | Limit |
+| --- | --- | --- |
+| Roll 30° to 30°, take-off configuration | 14 CFR 23.157(c)(1), W ≤ 6,000 lb | ≤ 5 s |
+| Roll 30° to 30°, approach configuration | 23.157(d)(1) | ≤ 4 s |
+| Steady-heading sideslip to full rudder | 23.177 | bank, sideslip and aileron grow with rudder (no reversal); aileron not at its stop |
+| Flap extension and go-around | 23.145, 23.161 | recorded as characterisation: pitch and speed change stick fixed, stick change to hold speed |
+
+Cruise roll rate, adverse yaw, rudder power and sink in the slip are characterisation; the documents give no figures.
+
+### Results (merged build r124b, session SR20FE_SQ4)
+
+Roll, 14 CFR 23.157 (30° bank to 30° the other way, full aileron, rudder free, 3,150 lb):
+
+| Card | Configuration | Right, s | Left, s | Limit, s | Peak roll rate, °/s | Adverse sideslip, ° |
+|---|---|---|---|---|---|---|
+| air-h2-roll-takeoff | flaps 50%, 81 KIAS, take-off power | 3.71 | 3.69 | 5 | 19.0 | 3.4 / 3.3 |
+| air-h2-roll-approach | flaps 100%, 78 KIAS, approach power | 3.69 | 3.60 | 4 | 19.3 | 3.2 / 2.7 |
+
+Both pass; the cruise card on trial a124a (`SR20FE_GA1`, 120 KIAS clean) took 2.23 and 2.24 s with 2.2° and 2.7° of adverse sideslip.
+
+Steady-heading sideslips, 23.177 (rudder in quarter steps, bank and elevator hold heading and speed, power fixed):
+
+| Card | Full-rudder sideslip, ° | Bank, ° | Aileron used | Margin to the aileron stop | Extra sink, fpm | Reversal |
+|---|---|---|---|---|---|---|
+| air-h2-slip-f0 (90 KIAS) | 10.7 | 5.5 | 0.75 | 0.25 | 355 | none |
+| air-h2-slip-f100 (78 KIAS) | 10.5 | 5.0 | 0.57 | 0.43 | 183 | none |
+
+Sideslip, bank and aileron grow steadily with rudder in both, so there is no reversal, and full rudder (20°) is reached before the aileron stop; the slip is rudder-limited. The scripted pilot's proportional heading hold let the heading drift up to 8.7° at full rudder, which the card reports separately (`heading_drift`) and does not count as a reversal.
+
+Pitch trim change with flaps and in a go-around (`air-h4-trim`): 0.46 of stick travel forward from clean to 50% flaps, 0.20 more to full flaps, 0.10 forward in a full-power go-around; with the stick fixed, 50% flaps raise the nose 9.6° in 2 s at 1.74 g. No book figure exists; details and the source of the moment in [airframe](airframe.md#pitch-change-with-flaps-124-characterisation-only).

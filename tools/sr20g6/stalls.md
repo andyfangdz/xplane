@@ -15,6 +15,53 @@ Specify a new output directory. The options are `aft` (default), `loaded`, `fwd`
 | FS 141.1 | 71 / 69 | 67 / 64 | 62 / 60 |
 | FS 148.1 | 71 / 69 | 64 / 61 | 60 / 57 |
 
+## 1.24 stall cards and acceptance
+
+`maneuvers.py stall` extends this card to power-on, turning and accelerated stalls and to the recovery. It flies only the pilot axes (yoke, pedals, throttle, flap handle) through the Web API:
+
+```powershell
+python tools/sr20g6/maneuvers.py stall --port 8097 --out NEW_DIR --flaps 0 [--power 0.75] [--bank 30] [--pull 0.15] [--aileron 0.5] [--weight 2600] [--cg fwd]
+```
+
+It stabilises level at the entry speed (flaps 0/50/100: 90/84/78 KIAS, +8 in a 30° bank, +10 for an accelerated entry) with throttle and coordinated rudder, then sets the stall power (idle, or 75% lever for the power-on case) and slows at 1 kt/s by pitch while holding the bank (accelerated: a steady pull of the stated stick travel per second). The break is 12% of the main-wing area separated plus a symptom: pitch rate below −4°/s, load 0.15 g under the turn's 1/cos(bank), a 12° bank departure or a roll rate over 20°/s; or full aft stick with 12% separated and more than 800 fpm sink. Controls are then held as at the break for 1.5 s (ailerons neutral, or `--aileron` held to measure roll authority through the stall), and the handbook recovery follows (POH 4-23: reduce back pressure, full power, level the wings with coordinated controls, pull out at up to 2 g until the descent stops). `maneuver.json` keeps the trace and a summary.
+
+Rules used (14 CFR part 23 before amendment 23-64, the SR20's basis): **23.201(d)** wings-level stall: no more than 15° of roll or yaw, preventable with normal use of controls, power off and at 75% maximum continuous power (23.201(e)); **23.203(c)** turning and accelerated turning stalls: roll after the stall no more than 60° in the direction of the turn or 30° opposite, and 90° / 60° for the accelerated case; **23.207(c)** warning at least 5 kt before the stall. The cards measure with controls fixed during the hold, stricter than the rules' "normal use of the controls".
+
+Acceptance (numeric, per card):
+
+| Item | Limit |
+| --- | --- |
+| Wings-level, power-off break vs POH 5-17 KCAS (3,150 lb, by flap and CG) | within ±3 kt |
+| Turning (30°) break vs POH bank column | within ±3 KIAS |
+| Warning lead, power off | 5 to 10 KIAS (POH 4-23); never under 5 (23.207) |
+| Roll or heading excursion in the 1.5 s hold, wings level | ≤ 15° |
+| Roll after a turning / accelerated break | ≤ 60° / 90° into the turn, ≤ 30° / 60° away |
+| Recovery | wings level and climbing within 15 s; no secondary stall |
+
+Altitude lost in the recovery and the aileron roll rate through the stall are recorded as characterisation; the handbook gives no figure.
+
+### 1.24 results (merged build r124b, sessions SR20FE_SQ2 and SQ3)
+
+3,150 lb aft CG unless stated, 1 kt/s entry, controls fixed for 1.5 s at the break. POH references are the stall-speed table (power off, by flap and bank); the power-on, 2,600 lb and accelerated cards have no handbook figure.
+
+| Card | Break KIAS / KCAS (POH) | Warning margin, kt | Roll / heading in hold, ° | Height lost, ft | Recovery, s | Verdict |
+|---|---|---|---|---|---|---|
+| air-s-st-f0 | 71.0 / 69.1 (71 / 69) | 7.4 | 21.7 / 1.8 | 131 | 7.6 | speed and warning pass; **roll 21.7° fails** the 15° (controls fixed); pull-out reached the stall angle again |
+| air-s-st-f0-r (repeat) | 70.0 / 68.0 (71 / 69) | 8.3 | 3.1 / 0.3 | 133 | 7.3 | pass |
+| air-s-st-f0-fwd | 70.2 / 68.3 (71 / 69) | 8.5 | 1.9 / 0.4 | 156 | 7.8 | pass |
+| air-s-st-f50 | 63.9 / 60.3 (64 / 61) | 6.6 | 0.7 / 1.2 | 96 | 7.0 | pass |
+| air-s-st-f100 | 62.1 / 59.4 (60 / 57) | 5.5 | 0.2 / 1.2 | 101 | 7.2 | pass (+2.4 KCAS) |
+| air-s-st-f0-b30 | 75.8 / 74.6 (76 / 74) | 8.7 | 27.9 / 19.5; largest bank 73°, 43° beyond the turn | 384 | 8.5 | pass (≤ 60° into the turn) |
+| air-s-st-f100-b30 | 65.8 / 64.7 (63 / 61) | 6.1 | 13.1 / 15.3 | 166 | 6.8 | pass (+2.8 KIAS, at the edge) |
+| air-s-st-f0-acc (0.15 stick/s, 30°) | 73.9 / 72.6 at 0.96 g | warning from entry, 3.9 s lead | 16.9 / 9.3 | 184 | 9.9 | pass (≤ 90°) |
+| air-u-st-f0-pwr (75%) | 66.1 / 63.6 | 6.9 | 4.0 / 0.7 | 95 | 9.0 | pass |
+| air-s-st-f0-pwr-r (75%) | 65.3 / 62.8 | 7.7 | 12.1 / 3.2 | 102 | 8.5 | pass |
+| air-s-st-f50-pwr (75%) | 58.9 / 54.9 | 7.2 | 1.2 / 0.3 | 109 | 8.6 | pass |
+| air-s-st-2600-f0 | 64.7 / 62.1 | 7.6 | 4.7 / 0.8 | 132 | 7.2 | pass against the weight-scaled 62.7 KCAS (estimate, not a handbook figure) |
+| air-s-st-f0-ail (0.5 aileron held) | 70.2 / 68.2 | 8.2 | 2.2 / 2.7 | 122 | 7.4 | roll rate with half aileron through the stall 2.3°/s |
+
+Power-off wings-level breaks are within 1 KCAS of the handbook clean and at 50% flaps and 2.4 KCAS fast at full flaps; turning breaks are within 3 KIAS. The warning leads by 5.5 to 8.7 kt power off, inside the handbook's 5 to 10 kt and above the 5 kt of 23.207 everywhere. Power at 75% lowers the clean break by about 5 KCAS and the 50% break by 6. The only failure is the first clean power-off card: the left wing dropped 22° in the 1.5 s with ailerons neutral, while its repeat dropped 3° and the forward-CG card 2°. The break is asymmetric enough to vary from run to run; with normal use of the controls (the rule's wording) the bank stays inside 15°, but this card holds the controls fixed, so it is reported as a failure of the stricter card criterion. The first power-on card (`air-s-st-f0-pwr`) and the first full-flap and aileron cards were lost to the scripted recovery (it held too much back stick at full power and re-stalled); the recovery now releases to 0.6 below the break stick and eases off within 2° of the stall angle, and those cards were reflown above.
+
 ## Loading and control
 
 Each run requests a fresh calm, daylight air start at 107 KTAS near 6,000 ft pressure altitude. The air-start elevation accounts for the [observed simulator bias](trial.md). Both tanks start at 168 lb. CG readback in inches uses the model's 141.68 in reference plus the reported longitudinal offset in meters divided by 0.0254.

@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 
 from PIL import Image, ImageDraw, ImageFont
+import breaker_panel
 import cockpit_controls
 
 
@@ -343,8 +344,10 @@ def convert(package: Path):
         if sha256((package / relative).read_bytes()).hexdigest() != digest:
             raise ValueError(f"Unexpected stock panel file {relative}")
     acf.write_bytes(_electrical(_instrument_fields(acf.read_bytes())))
-    for rel, edit in ((_COCKPIT, lambda s: cockpit_controls.clicks(_pump(_switches(s)))),
-                      (_CONSOLE, lambda s: cockpit_controls.console(_pump(s))),
+    # Measure the donor breaker caps before the console is edited.
+    panel = breaker_panel.Panel((package / _CONSOLE).read_text(encoding="latin1"))
+    for rel, edit in ((_COCKPIT, lambda s: cockpit_controls.clicks(_pump(_switches(s)), panel)),
+                      (_CONSOLE, lambda s: panel.console(cockpit_controls.console(_pump(s)))),
                       (_PANEL, lambda s: cockpit_controls.static_knob(_covers(_switches(s)))),
                       (_LUA, _systems), (_GARMIN, _displays)):
         path = package / rel
@@ -358,4 +361,6 @@ def convert(package: Path):
                 else:
                     edit = _console if "int1" in rel else _panel
                     edit(im, "_LIT" in rel)
+                    if rel == "objects/int1.png":
+                        breaker_panel.labels(im)
                 im.save(path, compress_level=3)

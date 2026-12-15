@@ -18,6 +18,8 @@ import trial as t
 from release import VERSION
 
 KIAS = 100.
+# Card target: speed, flap ratio and scored window. main() sets them from the arguments.
+TARGET = dict(kias=KIAS, flaps=0., window=10.)
 # Midpoint of accessible full-fuel CG range, with the normal seat arms.
 LOADS = {"stations": (335., 295.), "fuel": (168., 168.)}
 FS = (2184*141.68 + 335*143.5 + 295*180 + 336*154.9)/3150
@@ -49,13 +51,16 @@ class Pilot:
     """Regulate indicated speed using pilot pitch and keep the wings level."""
     def __init__(self):
         self.pitch = self.roll = 0.
+        # The trim stays where the clean glide left it, so flaps need a
+        # firm push.
+        self.push = .7 if TARGET["flaps"] else .3
         self.bias = -5.
         self.target = None
 
     def step(self, s, dt):
         # The descent angle is free to settle at the actual drag equilibrium.
         # No height, sink or POH distance target enters the speed loop.
-        error = s["kias"] - KIAS
+        error = s["kias"] - TARGET["kias"]
         self.bias = limit(self.bias + .060*error*dt, -10., -2.)
         angle = limit(self.bias + .76*error, -12., 2.)
         # The VSI lags the trajectory by over a second on entry. Use the
@@ -65,9 +70,9 @@ class Pilot:
             self.target = gamma
         self.target += limit(angle-self.target, -2*dt, 2*dt)
         path_error = self.target-gamma
-        self.pitch = limit(self.pitch + .010*path_error*dt, -.3, .4)
+        self.pitch = limit(self.pitch + .010*path_error*dt, -self.push, .4)
         self.roll = limit(self.roll - .009*s["bank"]*dt, -.2, .2)
-        return dict(pitch=limit(self.pitch + .036*path_error - .011*s["Q"] - .07*(s["g"]-1), -.3, .35),
+        return dict(pitch=limit(self.pitch + .036*path_error - .011*s["Q"] - .07*(s["g"]-1), -self.push, .35),
                     roll=limit(self.roll - .048*s["bank"] - .014*s["P"], -.3, .3))
 
 
@@ -90,17 +95,18 @@ def sample(api, log):
         raise RuntimeError("Pilot control ownership lost")
     if abs(s["bank"]) > 18 or abs(s["pitch"]) > 15 or abs(s["fpm"]) > 3000:
         raise RuntimeError("Attitude or sink guard")
-    if s["time"] > 2 and (s["warning"] or not 82 < s["kias"] < 126
-                         or not 3900 < s["pa_ft"] < 6500 or not airframe_ok(s, log["version"])):
+    if s["time"] > 2 and (s["warning"] or not TARGET["kias"] - 18 < s["kias"] < TARGET["kias"] + 26
+                         or not 3900 < s["pa_ft"] < 6500 or not airframe_ok(s, log["version"], s["time"] > 6)):
         raise RuntimeError("Glide envelope or configuration lost")
     return s
 
 
-def airframe_ok(s, version):
+def airframe_ok(s, version, flaps_due=True):
     return (s["version"] == version and s["aircraft_match"] == s["active"] == 1
             and s["ias_override"] == s["ias_active"] == 1
             and abs(s["kg"]-3150*t.KG) < 1.5 and abs(s["fs"]-FS) < .15
-            and abs(s["flaps"]) < .01 and s["wind_mps"] < .3
+            # The flaps take 4 s from up to full: give them 6 s after load.
+            and (abs(s["flaps"] - TARGET["flaps"]) < .01 or not flaps_due) and s["wind_mps"] < .3
             and max(abs(s[k]) for k in ("throttle", "throttle_cmd", "thro_use")) < .01)
 
 
@@ -125,6 +131,12 @@ REFS["drag_ratio"] = FRICTION
 def power_ready(api, log, s):
     now, version = s["time"], log["version"]
     if now <= 2:
+        return False
+    # Nothing counts until the flaps are at the target (4 s from up to full);
+    # the steady window therefore starts after them too.
+    if abs(s["flaps"] - TARGET["flaps"]) >= .01:
+        if now > 6:
+            raise RuntimeError("Flaps not at the target")
         return False
     if "cutoff_s" not in log:
         if not configured(s, version):
@@ -160,7 +172,7 @@ def power_ready(api, log, s):
 
 
 def stable(s):
-    return (abs(s["kias"]-KIAS) < .7 and abs(s["bank"]) < 2 and abs(s["beta"]) < 2
+    return (abs(s["kias"]-TARGET["kias"]) < .7 and abs(s["bank"]) < 2 and abs(s["beta"]) < 2
             and abs(s["g"]-1) < .04 and abs(s["Q"]) < .5 and s["fpm"] < -200)
 
 
@@ -169,7 +181,7 @@ def measure(rows, windmill=False):
     a, b = rows[0], rows[-1]
     elapsed = b["time"]-a["time"]
     loss = a["elevation_m"]-b["elevation_m"]
-    if (elapsed < 10 or len(rows) < 40 or loss <= 0 or not all(map(stable, rows))
+    if (elapsed < TARGET["window"] or len(rows) < 4*TARGET["window"] or loss <= 0 or not all(map(stable, rows))
             or abs(b["kias"]-a["kias"]) > .30
             or abs(b["tas_mps"]-a["tas_mps"]) > .30
             or max(s["fpm"] for s in rows) - min(s["fpm"] for s in rows) > 80):
@@ -224,7 +236,7 @@ def fly(api, log):
         time.sleep(.035)
         s = sample(api, log)
         now = s["time"]
-        if now > 70:
+        if now > 70 + 2*TARGET["window"]:
             break
         if now < .6 or now <= previous:
             continue
@@ -237,7 +249,7 @@ def fly(api, log):
         ready = power_ready(api, log, s)
         if ready and now > 8 and stable(s):
             window.append(s)
-            while len(window) > 1 and now-window[1]["time"] >= 10:
+            while len(window) > 1 and now-window[1]["time"] >= TARGET["window"]:
                 window.pop(0)
             result = measure(window, log.get("windmill", False))
             if result:
@@ -277,7 +289,7 @@ def run(api, args, log):
         for ref in c.YOKE.values():
             api.set_dataref(ref, 0.)
         for ref, value in SETTINGS.items():
-            api.set_dataref(ref, value)
+            api.set_dataref(ref, TARGET["flaps"] if ref == c.FLAPS else value)
         t.pause(api, False, 12)
         fly(api, log)
     finally:
@@ -321,15 +333,21 @@ def main():
     parser.add_argument("--windmill", action="store_true", help="Cut mixture after confirming running idle")
     parser.add_argument("--offset", type=float, default=790.)
     parser.add_argument("--friction", type=float, help="Temporary windmilling loss ratio, diagnostic use only")
+    parser.add_argument("--kias", type=float, default=KIAS, help="Glide speed, 75 to 110 KIAS")
+    parser.add_argument("--flaps", type=int, choices=[0, 50, 100], default=0)
+    parser.add_argument("--window", type=float, default=10., help="Scored stable window, 10 to 30 s")
     args = parser.parse_args()
+    if not 75 <= args.kias <= 110 or not 10 <= args.window <= 30:
+        parser.error("Speed 75 to 110 KIAS, window 10 to 30 s")
+    TARGET.update(kias=args.kias, flaps=args.flaps/100, window=args.window)
     if args.friction is not None and (not args.windmill or not .25 <= args.friction <= 1.):
         parser.error("Friction probes require --windmill and a ratio of 0.25 to 1.0")
     args.baseline, args.climbing, args.alt, args.lead = False, False, 6000, 0.
     args.out.mkdir(parents=True, exist_ok=False)
-    request = t.request(args, {"ktas": 112.})
+    request = t.request(args, {"ktas": args.kias*1.1})
     request["data"]["lle_air_start"]["pitch_in_degrees"] = 3.
     log = dict(status="incomplete", version=args.version, windmill=args.windmill, request=request, sample_refs=REFS,
-               friction=args.friction, trace=[], target_kias=KIAS, target_fs=FS, source=__doc__,
+               friction=args.friction, trace=[], target_kias=args.kias, flaps_pct=args.flaps, window_s=args.window, target_fs=FS, source=__doc__,
                script_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
     with (args.out/"glide.json").open("x", encoding="utf8") as stream:
         try:

@@ -109,16 +109,49 @@ restoring power repairs it.
 | ROLL TRIM, PITCH TRIM, AP SERVOS | Electric trim and autopilot servos |
 | GPS NAV GIA 1 and 2, COM 1 and 2, XPONDER, DME / ADF | The matching radio or integrated avionics unit |
 | PFD A + B, MFD A + B, ADAHRS 1 + 2 | The display or attitude and air data, when both feeds are gone |
-| STDBY ATTD A + B | The standby instruments, 60 minutes after both feeds are gone |
+| STDBY ATTD A + B | The MD302 module goes to its own battery (see [Standby attitude module](#standby-attitude-module)) |
 | ALT 1, ALT 2 | The alternator loses its field and drops off line |
 | BAT 2, STARTER | The backup battery, the starter |
 | ESSENTIAL POWER, AVIONICS | Everything on ESS BUS 1, everything on the AVIONICS bus |
+| CABIN LIGHTS | Instrument, panel and cabin lights (`rel_lites_ins`, `rel_clights`). POH 7-56: the displays go to their daytime photocell brightness, they stay on |
+| A/C COND, A/C COMPR, CABIN FAN, CABIN AIR CONTROL | The air conditioning and cabin fan (`rel_HVAC`); all four must be in |
+| KEYPADS / AP CTRL | The autopilot controller and FMS keyboard (`rel_otto`, POH 7-73) |
+| AUDIO PANEL | The marker receiver and audio panel (`rel_marker`, POH 7-76). The fail-safe COM 1 path of POH 3A-23 is not modelled |
+| AVIONICS FAN 1, 2 | `mfd_fan_fail`, `pfd_fan_fail` go to 1 while that display is powered: the MFD FAN FAIL and PFD FAN FAIL advisories of POH 3A-15 ([alerts](cas.md)) |
 
-Fifteen breakers have no X-Plane equipment behind them and change only
-the modelled load and bus currents: CONV LIGHTS, A/C COND, A/C COMPR,
-CABIN FAN, both AVIONICS FAN breakers, EVS CAMERA, 12V & USB POWER, ICE
-LIGHTS, CABIN LIGHTS, KEYPADS / AP CTRL, CABIN AIR CONTROL, AUDIO PANEL,
-DATA LINK / WX and TRAFFIC.
+Every breaker, with what its pull does in X-Plane:
+
+| Breaker | Consequence |
+| --- | --- |
+| CONV LIGHTS | Load only, see below |
+| A/C COND, A/C COMPR, CABIN FAN, CABIN AIR CONTROL | Air conditioning and fan fail |
+| ALT 1, ALT 2 | That alternator drops off line |
+| STARTER | Starter fails |
+| AVIONICS FAN 1, 2 | Fan advisory for the MFD, PFD |
+| NAV, STROBE, LANDING LIGHTS | That light |
+| PITOT HEAT, FLAPS, FUEL PUMP | Heater, flap motor and its indicators, boost pump |
+| EVS CAMERA, 12V & USB POWER, ICE LIGHTS, DATA LINK / WX, TRAFFIC | Load only, see below |
+| MFD A, MFD B, PFD A, PFD B, ADAHRS 1, 2 | The unit, when both its feeds are out |
+| GPS NAV GIA 1, 2, COM 1, 2, XPONDER, DME / ADF | That radio or integrated unit |
+| ENGINE INSTR, FUEL QTY, STALL WARNING | Engine instruments, quantity, stall warning |
+| ROLL TRIM, PITCH TRIM, AP SERVOS | Trim motors, autopilot servos |
+| ESSENTIAL POWER, BAT 2, AVIONICS | ESS BUS 1 feed, the backup battery, the avionics bus |
+| STDBY ATTD A, B | MD302 on its own battery when both are out |
+| CABIN LIGHTS | Instrument and cabin lighting |
+| KEYPADS / AP CTRL | Autopilot controller |
+| AUDIO PANEL | Marker receiver, audio panel |
+
+Six stay load-only. Their circuit and current are modelled, and each
+publishes `<name>_powered` for anything that wants to show it:
+
+| Breaker | Why it has no further effect |
+| --- | --- |
+| CONV LIGHTS | Dome, footwell and baggage lights are generic light switches in the donor scripts; X-Plane has no failure flag for them |
+| EVS CAMERA | Not fitted to this aircraft |
+| 12V & USB POWER | The 36 W accessory load drops; nothing in the simulator uses the socket |
+| ICE LIGHTS | The converted cockpit has no ice light switch (the bolster position is blanked) |
+| DATA LINK / WX | X-Plane has no failure flag for the datalink weather receiver |
+| TRAFFIC | X-Plane has no failure flag for the traffic sensor |
 
 When a whole distribution bus is dead in the model but X-Plane would
 still power it, the plugin fails the matching X-Plane bus. X-Plane's
@@ -155,7 +188,10 @@ the network as it is. Replay and disabling the plugin start it over.
   order. Select a breaker to pull or reset it. Right-click shorts that
   circuit for practice. A green rating means the bus is powered.
 
-The 3-D cockpit has no clickable breaker panel.
+The 3-D cockpit has the panel too, on the left side of the centre
+console: every cap is clickable (it runs `cb_<key>`) and stands about
+6 mm out while its breaker is open (`cb_<key>_open`). Layout, legends and
+how they are made are in [geometry.md](geometry.md#breaker-panel).
 
 All commands and datarefs share the prefix `sr20g6/field/`.
 
@@ -170,6 +206,8 @@ All commands and datarefs share the prefix `sr20g6/field/`.
 | `ground_power` | Connect or remove a 28 V cart |
 | `cb_reset` | Push every breaker in, replace fuses, clear practice faults and shorts. Battery charge stays |
 | `electrical`, `breakers` | Show or hide the two windows |
+| `standby_keep_on`, `standby_power_off` | The MD302's choices during its ground countdown: stay on, or off now (only while on its own battery) |
+| `standby_fail` | Training fault: the MD302 itself fails. `cb_reset` repairs it |
 
 Breaker keys: `conv_lights`, `ac_cond`, `alt1`, `ac_compr`, `cabin_fan`,
 `starter`, `fan1`, `nav`, `strobe`, `pitot`, `flaps`, `landing`, `evs`,
@@ -193,7 +231,48 @@ Read-only datarefs. Check `electrics_ready` before reading the rest.
 | `backup` | 0 alternator or ground power, 1 BAT 1 with or without BAT 2, 2 BAT 2 alone, 3 unpowered |
 | `ground_power`, `external_relay`, `external_amps`, `starter_amps` | External power and starter |
 | `standby_battery_min` | Minutes left in the standby module's own battery |
+| `standby_mode`, `standby_showing`, `standby_failed`, `standby_on_battery`, `standby_charge_pct`, `standby_low_battery`, `standby_countdown_s` | The MD302 module: 0 off, 1 starting, 2 aircraft power, 3 own battery, 4 ground auto-off countdown |
+| `standby_capacity_min` | Writable. Minutes of a full module battery (60). A test input: tests shorten it to see the battery run flat |
+| `pfd_fan_fail`, `mfd_fan_fail` | 1 while that display is powered and its fan breaker is out |
+| `<name>_powered` | 1 while the circuit is fed: `conv_lights`, `cabin_fan`, `mfd_fan`, `pfd_fan`, `evs`, `usb`, `ice_light`, `keypads`, `audio`, `datalink`, `traffic` |
 | `electrics_interruptions` | Stretches this flight where the plugin sat out frames outside pause |
+
+## Standby attitude module
+
+The MD302-type module on the left bolster is modelled on its own
+(`crates/sr20g6-core/src/md302.rs`, adapter `plugins/sr20g6-field/src/standby`):
+
+* **Power.** STDBY ATTD A (ESS BUS 1) and STDBY ATTD B (MAIN BUS 1)
+  through diodes, POH 7-19 and 7-20. Either feed runs it.
+* **Start-up.** About five seconds of power-up test before it shows
+  anything (Mid-Continent pilot's guide 9017846, p. 2). The guide gives
+  no separate attitude alignment time. A module that was already running
+  when the flight loaded comes up at once.
+* **Own battery.** It switches to the internal battery at once when both
+  feeds go (guide p. 30) and runs at least 60 minutes from a full charge
+  (pp. 30 and 39); the model uses 60. The low-battery symbol shows below
+  20 % (p. 31). Empty, it goes dark. It recharges on aircraft power
+  (p. 37); two hours from empty is an estimate.
+* **On the ground.** On its battery with no airspeed (below 20 KIAS, an
+  estimate) it counts 60 seconds down and switches off unless the pilot
+  keeps it on (p. 32): `standby_keep_on`, or `standby_power_off` to stop
+  at once (p. 28).
+* **What it shows.** While running, X-Plane's standby attitude,
+  altimeter and airspeed work. Dark, starting or failed, the plugin holds
+  `rel_ss_ahz`, `rel_ss_alt` and `rel_ss_asi` failed, so the instrument
+  flags them. Its own failure is `standby_fail`.
+* **Independence.** It reads nothing from the Garmin units: ADC, AHRS,
+  PFD, GIA and ADAHRS breaker failures leave it running (plugin test
+  `standby::tests`). Its barometric setting is X-Plane's separate standby
+  setting (`barometer_stby_*`, and STANDBY BARO in the Systems window).
+  The POH's automatic sync to the Garmin setting is the window's SYNC
+  button, not automatic.
+
+X-Plane's standby instruments also follow X-Plane's own bus power (the
+conversion puts them on ESS and MAIN 1). With every aircraft source off
+X-Plane is expected to darken them even while the module's battery would
+still run it (not tried in the simulator); the battery case is tested
+with both STDBY ATTD breakers out and the aircraft batteries on.
 
 ## Alerts
 
@@ -221,7 +300,7 @@ Read-only datarefs. Check `electrics_ready` before reading the rest.
 Severity values are 0 none, 1 advisory, 2 caution, 3 warning, on the
 bus alerts, `bat1_alert`, `alt1_alert`, `alt2_alert`, `fuel_imbalance`,
 `fuel_low_left`, `fuel_low_right` and `fuel_low_total`. These cover a
-subset of the Perspective+ alerts. There is no CAS window yet.
+subset of the Perspective+ alerts. The [CAS window](cas.md) is separate.
 
 ## Estimates and known differences
 
@@ -250,11 +329,19 @@ do not, because neither source gives them:
   24.5 V caution with the avionics on. AMM 5-30 lists only the two
   alternator cautions in that state. The minutes shown assume the
   present load continues.
-* **BAT 2 endurance.** POH 3-13 gives about 30 minutes of PFD on BAT 2
-  alone. A new 7 Ah battery at the modelled 2.9 A essential load lasts
-  about 80 minutes. Loads large enough to empty it in 30 minutes would
-  break the AMM's 10 A check, so the POH figure is taken as a minimum.
-  Plan on 30 minutes.
+* **BAT 2 endurance.** POH 3-13 (engine fire in flight, ALT 1, ALT 2 and
+  BAT 1 off) says BAT 2 keeps the PFD running for about 30 minutes. A
+  new 7 Ah battery at the modelled 2.9 A essential load lasts about 80
+  minutes. The two cannot both be measurements of the same battery:
+  emptying 7 Ah in 30 minutes takes 14 A, or about 10 A allowing for the
+  capacity lost at that rate, on ESS BUS 1 alone. That is the AMM's whole-aircraft
+  ceiling for BAT 1 with every avionics load on (AMM 24, meter test).
+  Even an end-of-life battery (the AMM's serviceable limit for BAT 1 is
+  80 to 85 % of rated capacity, 24-30 capacity check) keeps the model
+  above 60 minutes. The POH figure reads as the certification minimum of
+  30 minutes of essential power after a generating-system failure (the
+  old 14 CFR 23.1353(h) wording), not a test result. The model keeps the
+  physical estimate. Plan on 30 minutes.
 * **Relay and contactor coils**, the starter's resistance and the ground
   cart's 28 V stiffness.
 * **Standby module battery.** 60 minutes is the maker's minimum. The
@@ -279,7 +366,7 @@ Limits of the X-Plane side:
 * X-Plane's generator loads the engine. With an alternator held failed
   the idle speed rises by about 100 RPM.
 * A unit with no X-Plane failure flag keeps working when its breaker is
-  out (the fifteen listed above).
+  out (the six load-only breakers listed above).
 * The radio receiver gate and the avionics load estimate from 1.19 still
   read X-Plane's own bus voltages.
 * A hitch longer than one second hands X-Plane's failure flags back for
@@ -303,6 +390,18 @@ Offline, run by `build.ps1` and the Python suite:
   in the plugin drives the X-Plane adapter against an in-memory cockpit: every consumer mapping, flag ownership, pause,
   rejected frames, replay, fuses, alerts and fuel thresholds.
 * `tests/contract.py` loads the built plugin in a headless host.
+* `tests/headless_breakers.py`, `headless_standby.py` and `headless_windows.py`,
+  run by `tests/headless.py`, load the built plugin in the same host.
+  Every breaker is pulled and reset on its own and compared with the
+  table above both ways (what should change does, nothing else does);
+  then two-feed units, the AVIONICS bus, a failure the pilot set first
+  (kept through pull, reset and disable), several breakers out at once, a
+  short that trips again, pause, replay, `enabled`, another aircraft, a new
+  flight and the landing-light switch. The standby scenarios cover the
+  ground countdown, keep on, power off, flight on its battery, a battery
+  run flat and the recharge, the capacity limits, its own failure, G1000
+  failures and pause. The windows scenario opens, draws and closes each
+  plugin window and checks the test pointer stays inert until written.
 * `tests/test_electrical_card.py` checks the simulator card's limits.
 
 In the simulator, `electrical_card.py` flies two stationary cards at
@@ -362,7 +461,25 @@ covered by an offline test:
 * One rejected frame reset the whole electrical state: a pulled breaker
   went back in and the batteries refilled.
 
-Not yet checked in the simulator: a full battery discharge, the 60 minute
-standby battery, fuse blowing, the ESS diode short, ALT 1 overvoltage,
-the 27 V condition on the ALT 1 caution, most individual breakers
-beyond the six the cards operate, and behaviour in flight.
+### Simulator results, 15 December 2026
+
+Trial 1.24 build, one shared session, five cards, all passed:
+
+* `breaker_card.py` pulled all 47 breakers cold on KCDW runway 22 with
+  both batteries and the avionics on. Every change matched the table
+  above and every reset left nothing behind. The headless host gives the
+  same 47 results once its landing-light switch is seeded on, as a
+  runway start leaves it. CABIN LIGHTS does not darken the G1000
+  displays in daylight.
+* The same card took the standby module through aircraft power loss,
+  the ground countdown, keep on, a one-minute test battery (flat after
+  56 s), the power-up test, G1000 air-data and attitude failures (no
+  effect) and its own failure.
+* `windows_card.py --pointer` switched tabs, resized, scrolled and pulled
+  a breaker through the test pointer.
+* `breaker_shot.py` pictured the 3-D panel, its 47 click regions, and
+  three caps pulled by their commands.
+
+Not yet checked in the simulator: a full aircraft battery discharge,
+fuse blowing, the ESS diode short, ALT 1 overvoltage, the 27 V
+condition on the ALT 1 caution, and behaviour in flight.

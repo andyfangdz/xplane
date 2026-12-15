@@ -157,3 +157,21 @@ Raw records are in the simulator's `Output/performance-tests` folder: `SR20FE_M1
 * The deck covers the handbook's range. Idle, taxi, engine-out glide, stalls and landing use the same model as 1.19.
 * One flight per card. Eight cards and the takeoff were repeated on a second build with the same aircraft file and agreed within 0.1 kt, 4 fpm and 2 ft.
 * One trial session ended in a simulator crash. A calibration value was writable through a null pointer in a trial build. That build was removed, the plugin now checks the pointer, and the harness restored the installation.
+
+## 1.24 regression (propeller installation loss, rolling 0.03, brake schedule)
+
+The propeller loss fades out by J = 0.48; every matrix point flies at J ≥ 0.49, so the matrix should not move. Nine cards were re-flown, three on trial a124d (`SR20FE_SQ1`, `air-mx-*`) and six on the merged build r124b (`SR20FE_SQ2`, `r-air-mx-*`):
+
+| Card | J | 1.20 error | 1.24 error |
+| --- | ---: | ---: | ---: |
+| `cl02-3150-f0` | 0.60 | −10.8 fpm | −9.9 fpm (−1.4%) |
+| `cl02-3150-f50` | 0.55 | −13.6 fpm | −20 fpm (−3.1%) |
+| `cl02-3150-f100` | 0.49 | +13.0 fpm | +8 fpm (+1.5%) |
+| `cl08-3150-f0` | 0.64 | −19.3 fpm | −17.6 fpm (−4.4%) |
+| `cl06-2600-f0` | 0.62 | +2.6 fpm | +2.7 fpm (+0.4%) |
+| `cl06-2600-f100` (hold-out) | 0.52 | +44.1 fpm | +46.9 fpm (+9.0%) |
+| `cr02-25-249` | 0.95 | +0.3 kt | +0.3 kt |
+| `cr10-25-200` | 0.94 | −0.6 kt | −0.6 kt |
+| `cr12-25-152` (hold-out) | 0.77 | −2.0 kt | −2.1 kt |
+
+All within a few fpm or 0.1 kt of 1.20; the flap climbs differ by no more than the card-to-card scatter.

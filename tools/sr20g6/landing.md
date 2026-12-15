@@ -10,7 +10,40 @@ The [POH reference](poh/README.md) is the full-flap 3,150 lb landing on a dry, l
 
 The optional `--fine-stop` (5–11 degrees) and `--rolling-co` (0.01–0.08) switches allow diagnostic trials of propeller minimum pitch and tire rolling resistance. The driver sets them once while paused, verifies them throughout the card, then restores and verifies the original settings. A diagnostic run cannot qualify an aircraft build.
 
-## Measured results
+## 1.24 maximum braking
+
+```powershell
+python tools/sr20g6/landing.py --port 8097 --out NEW_DIR --maximum [--oat 30] [--flaps 50]
+```
+
+The handbook landing table (POH 5-27 conditions) assumes a 3° power approach at 78 KIAS with full flaps and idle by touchdown; its braking advice (POH 4-22, maximum braking effectiveness) is flaps up, yoke full back and maximum braking. `--maximum` flies that: once the nose wheel is down it retracts the flaps, brings the yoke smoothly to full aft over 1.5 s and ramps both toe brakes to full at 1.5 per second, easing off only on a skid. `--flaps 50/0` uses the handbook approach speeds 82 and 87 KIAS; `--oat` sets field temperature. The calibrated 13% pedal used up to 1.23 remains available with `--brake`, but is no longer the reference technique.
+
+With the 0.03 rolling coefficient, maximum braking at constant brake coefficients gave (`SR20FE_GA1`, ISA, 3,150 lb):
+
+| Brake coefficient | Roll ft (error vs 857) | Total ft (error vs 2,644) | Mean decel 50–10 kt |
+| ---: | ---: | ---: | ---: |
+| 1.0 (donor) | 378 (−55.9%) | 2,102 (−20.5%) | 5.11 m/s² |
+| 0.6 | 504 (−41.2%) | 2,228 (−15.7%) | 3.72 m/s² |
+| 0.5 | 562 (−34.5%) | 2,287 (−13.5%) | 3.25 m/s² |
+
+The coefficient that holds a cold full-power run-up (0.55) would stop the aircraft a third short of the handbook, hence the plugin schedule in [airframe](airframe.md#rolling-resistance-propeller-installation-loss-and-brakes-124): 0.55 at a standstill, a fitted rolling value above 3 m/s.
+
+Acceptance: by the maximum-braking technique the **ground roll within 5%** and the **total within 7%** of the handbook (`LIMITS` in `landing.py`), with the same validity gates as before.
+
+### Validation (a124d, session SR20FE_SQ1)
+
+3,150 lb, full flaps, 78 KIAS at 50 ft, idle, maximum braking with flaps retracted and full back stick after touchdown. Field pressure altitude 167–185 ft, no wind.
+
+| Card | OAT, °C | Roll, ft (handbook) | Total, ft (handbook) | Time to 95% brake, s |
+|---|---|---|---|---|
+| air-la-max-isa | 15 | 875 (857), +2.1% | 2,605 (2,644), −1.5% | 1.9 |
+| air-la-max-isa-r (repeat) | 15 | 877 (857), +2.3% | 2,606 (2,644), −1.4% | 2.0 |
+| air-la-max-30c | 30 | 930 (902), +3.1% | 2,691 (2,727), −1.3% | 1.9 |
+| air-la-max-0c | 0 | 821 (815), +0.8% | 2,496 (2,567), −2.8% | 1.2 |
+
+All four pass. The ISA point was in the fit (rolling brake coefficient 0.26); 0 and 30 °C are hold-outs, with a roll-error spread of 2.3 points. On the merged build with the 0.75 static hold (`r124b`, `r-air-e-la-max-isa`) the ISA card gave 866 ft (+1.0%) and 2,596 ft total (−1.8%). Before 1.24 the same technique stopped in 378 ft (−56%) at the old coefficient.
+
+## Measured results before 1.24
 
 **Version 1.17 stopped 2,572 ft beyond the 50 ft crossing, including 817 ft on the ground.** The following runs used a calibrated pedal setting of 0.13 at the default aircraft settings of each version. These individual flights do not establish repeatability on a single build.
 

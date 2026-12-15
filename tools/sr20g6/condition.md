@@ -62,7 +62,7 @@ cylinder temperatures in °F. Q is the midpoint sump quantity for a step.
 oil use (qt/h) = 0.020 + 0.060 P
 cold = u((100 - O)/60) u((P - 0.5)/0.4)
 hot = u((O - 235)/25) + u((H - 465)/50)
-supply = u(sump_qt / 5.5)^2, or 0 for a failed oil pump
+supply = u(sump_qt / 5.5)^2 times pump delivery (oil.rs)
 pressure loss = u(1 - engine_oil_psi * supply / 25)
 starvation = max(pressure loss u((RPM - 900)/500), u(1 - 2 supply))
 wear per hour = 0.5 cold + 2 hot + 2 P u(6 - Q) + (3 + 27 P) starvation
@@ -79,8 +79,13 @@ threshold = 0.2 on a single magneto, otherwise 0.4
 roughness = u((fouling - threshold)/(1 - threshold)) (1 - 0.5 P)
 plug loss = roughness times 0.14 on a single magneto, otherwise times 0.05
 wear loss = 0.03 u((wear - 0.1)/0.9) + 0.22 u((wear - 0.7)/0.3)
-loss = max(plug loss + wear loss, 0.96 starvation, 0.12 start_roughness)
+loss = max(plug loss + wear loss, 0.12 start_roughness)
+total = 1 - (1 - loss)(1 - oil)(1 - ignition)(1 - feed)(1 - start gate)
 ~~~
+
+Since 1.24 starvation no longer takes power at once. It drives the oil
+system's damage (below), which brings roughness, power loss and seizure
+over minutes.
 
 Wear saturates at 1. The deposit equation uses an exact exponential step
 for each constant sample. At 70% power, an hour consumes 0.062 simulated
@@ -88,11 +93,13 @@ quarts. At 900 RPM, 8% power and full rich, twenty minutes raises the
 deposit fraction from zero to about 0.632. These are regression checks.
 
 The rating reduction includes a 3 Hz variation of amplitude 0.012 times
-the larger roughness value. Total loss is limited to 96%. This is a severe
-loss of power model, without mechanical seizure. The 5.5 qt pickup curve
-and starvation response are estimates. Gauge failure alone cannot reduce
-power. The custom oil pressure gauge scales the indicated pressure by
-`supply`. The engine calculation uses the separate physical pressure channel.
+the larger roughness value. Total loss is limited to 98% (the start gate's
+2% floor). A seized engine is stopped through the simulator's engine failure
+and a friction ratio of 10, which also stops the propeller: the simulator's
+own seizure failure only cuts the power. The 5.5 qt pickup curve and starvation response are estimates.
+Gauge failure alone cannot reduce power. The custom oil pressure gauge shows
+the simulator's indicated pressure times `supply` times the gallery fill
+(oil.rs), or the oil model's decaying pressure while the pump has failed.
 
 [engine_health.rs](../../crates/sr20g6-core/src/engine_health.rs) blends the normal governor
 pitch rate toward a 12°/s return to the fine stop as starvation increases.
@@ -132,8 +139,125 @@ these points. Oil temperature approximates cold soak. The transient decays
 with a three-second time constant. Running aircraft loads skip it.
 The cooling reminder starts at 30 seconds following a failed crank or ten
 seconds of engagement. More than 30 seconds of continuous engagement
-raises it to 60 seconds. These are simulator cues. Flooded no-start behavior, individual magneto RPM
-drops, starter damage and injector spread have no real-aircraft calibration.
+raises it to 60 seconds. These are simulator cues. Starter damage and
+injector spread have no real-aircraft calibration; starts and magnetos are
+modelled since 1.24 (next section), with estimated figures.
+
+## Failures, starts and run-up (1.24)
+
+Each model is a pure function in `sr20g6-core` with its own tests; the
+plugin side is [engine/models.rs](../../plugins/sr20g6-field/src/engine/models.rs).
+Every figure in this section is an estimate unless a handbook page is
+named; the handbook gives cues, not times.
+
+**Time step.** The plugin integrates simulated seconds: the difference of
+`sim/time/total_running_time_sec` between calls (clock.rs). The frame period
+is wall time, and in the 1.24 simulator session a period-based step ran 1.2
+times fast at 1x (the simulator slows itself at low frame rates) and about
+3.9 times fast at 4x. With the clock, every model, timer and battery
+advances with the flight model at any time ratio; a pause or a call with no
+simulated time passing holds every value the plugin writes, so nothing
+jumps on resume. When the clock cannot be read, stands still for eight
+calls or restarts, the frame period times `sim/time/sim_speed_actual`
+stands in. A step over one second is still rejected without a reset.
+
+**Oil pump failure and oil loss** (oil.rs; POH 3-19 to 3-21 for the cues).
+Delivery decays with a 2 s time constant after the pump fails. Pressure in
+the galleries builds after the engine starts turning with a time constant
+of 1.5 s warm, up to 6.5 s with oil at 20 °F and below. With no oil
+pressure the oil temperature climbs toward 90 °F × (0.4 + power fraction)
+above the simulator's figure (90 s rising, 300 s falling), and bearing
+damage grows at starvation × (0.25 + power fraction) / 600 per second:
+full starvation at 75 % power seizes the engine in about ten minutes, at
+the handbook's minimum power for sustained flight (about 40 %) in about
+15 minutes. Roughness begins at 35 % damage, power loss at 40 % (up to
+60 % before seizure). The figures are chosen to match the order of
+magnitude of published oil-loss accident narratives; Lycoming publishes
+none. X-Plane has a wear-out of its own: after a pump failure its lubrication
+ratio falls to zero in five minutes and takes the engine's power with it
+(`SR20FE_SQ5`, `SR20FE_SQ6`: 42% power down to nothing in three and a half
+minutes, with the damage here at 17%). The plugin keeps that ratio at one
+while the pump has failed, so only the figures above apply.
+Flown in cruise at 5,200 ft (`SR20FE_SQ7/i3-oil`, an engine already worn to
+75 % of its power): 44 % power before the failure, 44 % at five minutes and
+41 % at seven. With full power then asked for it made 56 %, fell below 40 %
+and out of level flight at 10.7 minutes, and seized at 15.0 minutes; the
+propeller stopped within a second. The propeller runs fast throughout, 2,900
+to 3,150 RPM, because the governor has lost its oil too.
+A selectable leak (`fault/oil_leak_qt_h`) drains the sump while the
+engine runs and reaches the same chain through the pickup curve.
+
+**Induction** (induction.rs; POH 7-32 and 7-36 for the system, 3-19 for
+the cue). Filter impact ice grows at six times the airframe ice ratio's
+growth below 2 °C and melts at 1/600 per second per degree above. A
+blockage (ice, or `fault/induction_block`, or the study window's
+"restricted intake" at 0.3) takes up to 85 % of the throttle opening.
+ALT AIR bypasses the filter: the blockage no longer counts and the engine
+deck uses an intake 15 °C warmer than outside air. The simulator itself
+already takes manifold pressure for its alternate air path (about 2 inHg
+at the 2,200 RPM run-up in the 1.18 start card); that is kept, not added
+to.
+
+**Starts** (start.rs; POH 4-10, 4-11, 4-24 to 4-26 for the procedures).
+The least prime that fires is two equivalent seconds of boost-pump flow
+with oil at 65 °F or colder, none by 100 °F; the most is three seconds warm,
+six cold, ten at 20 °F. More than two seconds over the most floods the
+engine. When the simulator's engine fires on a crank from a stopped engine
+and the charge is outside the window, the plugin holds the power limit at
+2 % (short of fuel) or lets it pulse to at most 12 % (flooded: weak,
+intermittent firing). X-Plane's engine goes on turning at 220 to 285 RPM on
+that little power, so when the starter is released the plugin empties the
+simulator's intake and sets its engine failure until the propeller stands, for
+three seconds at most. What is left of the charge waits for the next crank.
+Cranking at cutoff with the power lever open dries
+the charge as the start model does; a rich mixture keeps adding to it. A
+charge inside the window lets the engine catch. The simulator fires only
+with fuel in its own intake, which a failed attempt uses up, so when the
+model's charge is inside the window during a crank at cutoff and the
+simulator's intake is dry, the plugin puts back the intake fuel a normal
+prime leaves (0.275, measured in 1.17b): the flooded engine fires during
+the clearing crank, as the handbook expects. It does not speed up until the
+mixture comes in, so there is no cue on the tachometer: bring the mixture in
+after a few seconds of cranking (flown on the first firing and at five
+seconds, `SR20FE_SQ7`). An engine found running,
+or relit by a windmilling propeller, is never held. Nor is the simulator's own
+automatic or quick start: it cranks without priming, so for a minute after
+that command the gate stays open. The gate acts through
+the power limit the plugin already owns and those two values, which it writes
+only during a start. Disabling the plugin or a new flight takes back an engine
+failure the plugin set, and one set by anybody else is left alone.
+
+**Magnetos and plugs** (ignition.rs; POH 4-14 limits of 175 RPM drop and
+50 RPM difference, POH 3-19 for rough running). The simulator makes the
+symmetric single-magneto drop (about 67 RPM at 2,200 RPM). The plugin adds
+1.7 % power on the left magneto alone (about 12 RPM more drop), a plug that
+fires alone runs its exhaust 40 °F hotter, and a cylinder with no live plug
+loses a quarter of the power, runs rough, and its exhaust falls by about
+550 °F within seconds and its head by 150 °F over minutes. `fault/magneto`
+(1 left, 2 right) and `fault/plug` (1 to 4 the left magneto's plug in that
+cylinder, 5 to 8 the right magneto's) are what a run-up should catch.
+
+**Tank feed** (fuel_feed.rs; POH 3-10 and 3-19 for the response). Below
+0.4 gal in the selected tank the outlet uncovers in turns: power surges
+by up to 80 % at 0.7 Hz and fuel flow with it. The simulator stops the
+engine when the tank is dry. After that the lines hold eight seconds of
+air, cleared at one second per second by the engine-driven pump (turning
+above 500 RPM) and four more with the boost pump, so switching tanks with
+the boost pump on restores power in under two seconds and without it in
+about eight.
+
+**Foreign writers.** A correction that finds another writer stands down
+alone (the rest keeps running), is reported in `sr20g6/field/conflict` as
+a bit and in the log, and comes back after the value has been the
+aircraft's own for two seconds, or when an aircraft or airport loads.
+
+Read-only datarefs: `oil_psi`, `oil_delivery`, `oil_temp_rise_f`,
+`oil_damage`, `seized`, `filter_ice`, `induction_blockage`,
+`induction_opening`, `alt_air`, `start_caught`, `start_quality`,
+`start_factor`, `start_charge_s`, `flooded`, `underprimed`, `feed_surge`,
+`feed_air_s`, `starved`, `feed_loss`, `ignition_loss`, `dead_cylinders`,
+`egt1_f`..`egt4_f`, `cht1_f`..`cht4_f`, `conflict`. Simulator check:
+[engine_study.py](engine_study.py), one phase per run.
 
 ## Offline checks
 

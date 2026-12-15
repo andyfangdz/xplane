@@ -103,8 +103,8 @@ SETTINGS = {
     "acf/_max_MP_limit": 28.92,
     # Preserve the donor's working governor range for the native fallback.
     "acf/_RSC_idlespeed_ENGN": 725,
-    "acf/_idle_rat/0": 1.34,
-    "acf/_idle_rat/1": 1.34,
+    "acf/_idle_rat/0": 1.326,
+    "acf/_idle_rat/1": 1.326,
     "acf/_SFC_alt_lo_PRP": 2000,
     "acf/_SFC_alt_hi_PRP": 12000,
     "acf/_SFC_half_lo_PRP": LEAN_BSFC * 9 * 6 / (0.50 * RATED_HP),
@@ -133,9 +133,17 @@ SETTINGS = {
     "_gear/0/_tire_psi": 32.5,
     "_gear/1/_tire_psi": 62.5,
     "_gear/2/_tire_psi": 62.5,
-    # The .079 test produced main wheel recontact twice. Stay with the
-    # measured .074 series and keep the skid limit and brake authority stock.
-    "acf/_roll_co": 0.074,
+    # Paved, dry rolling coefficient (textbook 0.02 to 0.05 for hard
+    # surfaces; 0.03 is also the stock trainer's value). The earlier 0.074
+    # stood in for excess static thrust, now removed by the plugin's
+    # propeller installation loss (sr20g6_core::installation).
+    "acf/_roll_co": 0.03,
+    # Static brake coefficient: holds the full-power run-up on a cold day.
+    # The plugin lowers it while rolling (sr20g6_core::braking::Authority).
+    "acf/_brake_co": 0.55,
+    # Electric pitch trim, stop to stop: AMM 22-10 GFC 700 troubleshooting
+    # gives 20 +/- 3 s each way (donor SR22: 10 s).
+    "acf/_elev_trim_time": 20.0,
     "acf/_max_CHT": 465,
     "acf/_max_oilT": 235,
     "acf/_nom_oilP": 75,

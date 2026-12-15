@@ -12,6 +12,7 @@ from pathlib import Path
 import time
 
 import controls as c
+import takeoff
 import trial as t
 from flight_test.geometry import FEET_PER_METER as FT, KCDW_RUNWAY_22 as RW, limit, wrap_180
 from release import VERSION
@@ -46,10 +47,16 @@ WHEELS = dict(tire_brake=TIRE+"part_brake", skid_mps=TIRE+"skid_speed_mtr_sec",
 REFS.update(WHEELS)
 
 
-def targets(pa, oat):
+# POH 5-38..40: speed over the 50 ft obstacle by flap setting.
+APPROACH = {100: 78., 50: 82., 0: 87.}
+# Distance acceptance in percent: ground roll, then distance from 50 ft. See landing.md.
+LIMITS = dict(roll_ft=5., total_ft=7.)
+
+
+def targets(pa, oat, flaps=100):
     with (t.HERE / "poh/ground.csv").open(newline="") as src:
         table = [r for r in csv.DictReader(src) if r["phase"] == "landing"
-                 and r["flaps_pct"] == "100" and r["weight_lb"] == "3150"]
+                 and r["flaps_pct"] == str(flaps) and r["weight_lb"] == "3150"]
     standard = 15 - .00198 * pa
 
     def field(k):
@@ -62,14 +69,22 @@ def targets(pa, oat):
 
 
 def request(args):
+    speed = APPROACH[getattr(args, "flaps", 100)]
     payload = t.request(argparse.Namespace(alt=700, offset=0, lead=0, climbing=False, acf=getattr(args, "acf", t.PATH)),
-                        {"ktas": 86})
+                        {"ktas": speed + 8})
     data = payload["data"]
     lat, lon = RW.point(START)
     data["lle_air_start"].update(latitude=lat, longitude=lon, heading_true=RW.heading_true_deg,
                                  elevation_in_meters=(args.runway_ft + 54 - START*SLOPE + args.offset)/FT,
                                  pitch_in_degrees=2.)
     data["weather"]["definition"].update(latitude_in_degrees=lat, longitude_in_degrees=lon)
+    # As in takeoff.py: the altimeter setting moves the field's pressure altitude.
+    # The temperature is defined at sea level, so add the standard lapse to the field.
+    qnh = getattr(args, "qnh", None)
+    if qnh is not None:
+        data["weather"]["definition"]["altimeter_setting_in_hpa"] = qnh
+    if getattr(args, "oat", None) is not None:
+        data["weather"]["definition"]["temperature_in_degrees_celsius"] = args.oat + .00198*args.runway_ft
     data["ai_aircraft"] = []
     return payload
 
@@ -99,9 +114,14 @@ def read(api, log):
 
 
 class Pilot:
-    def __init__(self, brake_limit=BRAKE_LIMIT, progressive=False):
+    def __init__(self, brake_limit=BRAKE_LIMIT, progressive=False, speed=78., maximum=False):
         self.brake_limit = brake_limit
         self.progressive = progressive
+        self.speed = speed
+        # POH 4-22 maximum brake effectiveness: flaps up, yoke full aft,
+        # maximum braking without skidding.
+        self.maximum = maximum
+        self.nose = None
         self.squeeze = None
         self.elevator = .07
         self.power = .39
@@ -131,7 +151,7 @@ class Pilot:
             err = 50 - s["along"]*SLOPE - h
             gamma = limit(-3 + .065*err, -7, 1.5)
             if self.reduce is None:
-                speed_err = 78 - (s["kias"] if s["time"] > 4 else s["groundspeed"]/t.MPS)
+                speed_err = self.speed - (s["kias"] if s["time"] > 4 else s["groundspeed"]/t.MPS)
                 self.power = limit(self.power + .009*speed_err*dt, .1, .75)
                 throttle = limit(self.power + .048*speed_err, .08, .8)
             else:
@@ -145,7 +165,7 @@ class Pilot:
             if self.reduce is not None:
                 # Anticipate diminishing propwash and the associated nose-down
                 # tendency. Keep the stick aft as airspeed decays in the flare.
-                pitch += .13*(1-throttle/max(.01, self.reduce)) + .013*max(0, 78-s["kias"])
+                pitch += .13*(1-throttle/max(.01, self.reduce)) + .013*max(0, self.speed-s["kias"])
                 if h < 9:
                     pitch += .04*max(0., 2-s["pitch"])*limit((9-h)/7, 0., 1.)
             pitch = limit(pitch, -.45, .62)
@@ -156,7 +176,16 @@ class Pilot:
         elapsed = s["time"] - self.contact
         pitch = limit((self.elevator+.18)*max(0, 1-elapsed/2.5) - .012*s["Q"], -.15, .45)
         yaw = limit(.042*heading - .026*s["R"], -.5, .5)
-        if self.progressive:
+        if self.maximum:
+            # Lower the nose, then hold the yoke aft and brake as hard as the
+            # tires allow. Release at 1.8/s while either main tire skids.
+            if self.nose is None and all(s["gear"]) and elapsed > .25:
+                self.nose = s["time"]
+            if self.nose is not None:
+                pitch = limit((s["time"]-self.nose)/1.5, 0., 1.)
+                rate = -1.8 if max(s["skid"][1:]) > .18 else 1.5
+                self.brake = limit(self.brake + dt*rate, 0., self.brake_limit)
+        elif self.progressive:
             # Time-based squeeze only. Steering uses differential pressure
             # within the available pedal demand. Ease off if the tires skid.
             if not all(s["gear"]) or elapsed <= .25:
@@ -277,11 +306,13 @@ def score(log):
     log.update(gate=gate, threshold=threshold, touchdown=td, stop=stop)
     if idx <= i or td["gear"][0] and not any(td["gear"][1:]):
         faults.append("Invalid main-wheel arrival")
-    if abs(gate["kias"]-78) > 2 or abs(threshold["agl"]-50) > 8 or abs(gate["gamma"]+3) > .55:
+    flaps = log.get("flaps_pct", 100)
+    speed = APPROACH[flaps]
+    if abs(gate["kias"]-speed) > 2 or abs(threshold["agl"]-50) > 8 or abs(gate["gamma"]+3) > .55:
         faults.append("50 ft crossing outside speed, path or height tolerance")
     stable = [s for s in trace[:i+1] if gate["time"] - s["time"] <= 8]
     if len(stable) < 25 or gate["time"]-stable[0]["time"] < 7.5 or any(
-            abs(s["kias"]-78) > 3 or abs(s["bank"]) > 4 or abs(s["gamma"]+3) > .8
+            abs(s["kias"]-speed) > 3 or abs(s["bank"]) > 4 or abs(s["gamma"]+3) > .8
             or abs(s["cross"]) > 18 or s["throttle"] < .05 for s in stable):
         faults.append("Unstable final")
     if any(not any(s["gear"][1:]) for s in trace[idx:]):
@@ -293,8 +324,13 @@ def score(log):
     if any(s["left"] > .01 or s["right"] > .01 or s["overall_brake"] > .01 or s["valve"]
            for s in trace[i:idx]):
         faults.append("Premature braking")
-    plateau = [s for s in trace[idx:] if s["groundspeed"] > 5 and
-               abs((s["left"]+s["right"])/2 - log["brake_limit"]) < .01]
+    if log.get("technique") == "maximum":
+        # Maximum braking is limited by tire skid, not by a pedal plateau.
+        plateau = [s for s in trace[idx:] if s["groundspeed"] > 5 and (
+            (s["left"]+s["right"])/2 >= .95*log["brake_limit"] or max(s["skid"][1:]) > .15)]
+    else:
+        plateau = [s for s in trace[idx:] if s["groundspeed"] > 5 and
+                   abs((s["left"]+s["right"])/2 - log["brake_limit"]) < .01]
     if len(plateau) < 5:
         faults.append("No sustained brake input readback")
     if stop["along"] > RW.length_ft or stop["groundspeed"] > .25 or not all(stop["gear"]):
@@ -303,7 +339,7 @@ def score(log):
     log["max_event_interval_s"] = max(b["time"]-a["time"] for a,b in zip(window, window[1:]))
     if log["max_event_interval_s"] > .18:
         faults.append("Insufficient event resolution")
-    expected = targets(td["pa_ft"], td["oat_c"])
+    expected = targets(td["pa_ft"], td["oat_c"], flaps)
     obs = {"roll_ft": stop["along"]-td["along"], "total_ft": stop["along"]-gate["along"]}
     slope = 100*FT*(stop["elevation_m"]-td["elevation_m"])/max(1., obs["roll_ft"])
     if abs(slope) > .2:
@@ -311,12 +347,12 @@ def score(log):
     adjustment = expected["roll_ft"] * (-.27 if slope < 0 else -.09) * slope
     adjusted = {k: expected[k] + adjustment for k in ("roll_ft", "total_ft")}
     errors = {k: 100*(v/expected[k]-1) for k,v in obs.items()}
-    log["comparison"] = dict(observed=obs, expected=expected, error_pct=errors, limit_pct=10,
+    log["comparison"] = dict(observed=obs, expected=expected, error_pct=errors, limit_pct=LIMITS,
                              contact_resolution_ft=td["along"]-trace[idx-1]["along"], slope_pct=slope,
                              slope_adjusted_ft=adjusted)
     log["braking"] = brake_report(log)
-    log["status"] = ("rejected" if faults else "diagnostic_only" if log.get("perturbations")
-                     else "out_of_tolerance" if max(map(abs, errors.values())) > 10
+    log["status"] = ("rejected" if faults else "diagnostic_only" if log.get("perturbations") or log.get("set")
+                     else "out_of_tolerance" if any(abs(errors[k]) > v for k, v in LIMITS.items())
                      else "within_tolerance_pending_log_review")
     print(log["comparison"], faults, flush=True)
 
@@ -329,7 +365,11 @@ def fly(api, log):
 
 
 def fly_loop(api, log, writes):
-    pilot = Pilot(log["brake_limit"], log.get("technique") == "progressive")
+    flaps = log.get("flaps_pct", 100)
+    pilot = Pilot(log["brake_limit"], log.get("technique") == "progressive", APPROACH[flaps],
+                  log.get("technique") == "maximum")
+    dev = log.get("isa_dev_c", 0.)
+    retracted = False
     last, stopped = 0., None
     deadline = time.monotonic() + 180
     while time.monotonic() < deadline:
@@ -350,9 +390,9 @@ def fly_loop(api, log, writes):
                 or not s["match"] or not s["pump"] or s["loss"] > .001
                 or abs(141.68+s["cg"]/.0254-146.12) > .2
                 or not s["prop_override"] or not s["throttle_override"] or abs(s["kg"]-3150*t.KG) > 1.4
-                or s["wind_mps"] > .3 or abs(s["oat_c"]-(15-.00198*s["pa_ft"])) > 1.5):
+                or s["wind_mps"] > .3 or abs(s["oat_c"]-(15-.00198*s["pa_ft"])-dev) > 1.5):
             raise RuntimeError("Aircraft, mass or weather mismatch")
-        if last > 7 and (s["flaps"] < .995 or s["mixture"] < .99):
+        if last > 7 and pilot.contact is None and (abs(s["flaps"]-flaps/100) > .005 or s["mixture"] < .99):
             raise RuntimeError("Flaps or mixture mismatch")
         if abs(s["cross"]) > 150 or abs(s["bank"]) > 20 or abs(s["pitch"]) > 15 or s["along"] > RW.length_ft:
             raise RuntimeError("Outside course or attitude envelope")
@@ -361,6 +401,10 @@ def fly_loop(api, log, writes):
         command = pilot.step(s, min(dt, .15))
         s["command"] = command
         refs = (*c.YOKE.values(), t.THROTTLE, LEFT, RIGHT)
+        if pilot.maximum and pilot.nose is not None and not retracted:
+            # Write through the warm pool: X-Plane retires the main thread's idle
+            # keep-alive connection during the approach and writes are not retried.
+            refs, command, retracted = (*refs, c.FLAPS), (*command, 0.), True
         list(writes.map(api.set_dataref, refs, command))
         if all(s["gear"]) and s["groundspeed"] < .25:
             if stopped is None:
@@ -397,7 +441,11 @@ def run(api, args, log):
         ("min_pitch_deg", getattr(args, "fine_stop", None)),
         ("rolling_co", getattr(args, "rolling_co", None))) if value is not None}
     previous = log["settings_before"] = {}
+    extra = log["trial_settings"] = {}
+    log["set"] = list(getattr(args, "set", None) or [])
     try:
+        if log["set"]:
+            t.apply_settings(api, args, extra)
         for key, value in settings.items():
             ref = REFS[key]
             old = previous[ref] = api.get_raw(ref)
@@ -412,7 +460,8 @@ def run(api, args, log):
         for ref in (*c.YOKE.values(), BRAKE, LEFT, RIGHT):
             api.set_dataref(ref, 0.)
         for ref, value in POWER.items():
-            api.set_dataref(ref, value)
+            api.set_dataref(ref, log.get("flaps_pct", 100)/100 if ref == c.FLAPS else value)
+        takeoff.set_pressure(api, log.get("qnh_hpa") or 1013.25)
         t.pause(api, False, 15)
         api.command(PUMP+"_boost", .2)
         fly(api, log)
@@ -425,6 +474,10 @@ def run(api, args, log):
         errors = log["restore_errors"] = []
         try:
             t.pause(api, True, 5)
+        except Exception as exc:
+            errors.append(repr(exc))
+        try:
+            t.restore(api, extra)
         except Exception as exc:
             errors.append(repr(exc))
         for ref, value in previous.items():
@@ -467,6 +520,13 @@ def main():
     parser.add_argument("--rolling-co", type=float, help="Temporary rolling friction, diagnostics only")
     parser.add_argument("--offset", type=float, default=0.)
     parser.add_argument("--runway-ft", type=float, default=173.7)
+    parser.add_argument("--flaps", type=int, choices=sorted(APPROACH), default=100, help="Approach flap setting")
+    parser.add_argument("--maximum", action="store_true",
+                        help="POH 4-22 maximum braking: flaps up, yoke aft, brakes to the skid limit")
+    parser.add_argument("--qnh", type=float, help="Altimeter setting, hPa (raises the field pressure altitude)")
+    parser.add_argument("--oat", type=float, help="Field temperature, C (default ISA)")
+    parser.add_argument("--set", action="append", metavar="DATAREF=VALUE",
+                        help="Temporary tunable value as in trial.py, diagnostics only")
     args = parser.parse_args()
     if args.compare:
         result = compare(args.compare)
@@ -479,11 +539,23 @@ def main():
         parser.error("Fine stop must be 5 to 11 degrees")
     if args.rolling_co is not None and not .01 <= args.rolling_co <= .08:
         parser.error("Rolling friction must be .01 to .08")
-    if not .05 <= args.brake <= .85:
+    if args.maximum:
+        if args.progressive:
+            parser.error("Choose one braking technique")
+        args.brake = 1.
+    elif not .05 <= args.brake <= .85:
         parser.error("Choose a brake limit from 0.05 to 0.85")
+    if args.qnh is not None and not 800 <= args.qnh <= 1050:
+        parser.error("Altimeter setting must be 800 to 1050 hPa")
     args.baseline = False
+    field_pa = (1 - ((args.qnh or 1013.25)/1013.25) ** (1/5.2559))/6.87535e-6 + args.runway_ft
+    if args.qnh is not None and args.oat is None:
+        args.oat = 15 - .00198*field_pa
     log = dict(request=request(args), version=args.version, runway_ft=args.runway_ft, trace=[],
-               brake_limit=args.brake, technique="progressive" if args.progressive else "standard",
+               flaps_pct=args.flaps, qnh_hpa=args.qnh, requested_oat_c=args.oat,
+               isa_dev_c=0. if args.oat is None else args.oat - (15 - .00198*field_pa),
+               brake_limit=args.brake, technique="maximum" if args.maximum else
+               "progressive" if args.progressive else "standard",
                status="setup_failed", script_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                started=time.time(), telemetry=REFS)
     args.out.mkdir(parents=True, exist_ok=True)

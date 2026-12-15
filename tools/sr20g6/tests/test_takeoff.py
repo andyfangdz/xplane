@@ -110,6 +110,17 @@ class TakeoffTest(unittest.TestCase):
         self.assertEqual(log["status"], "rejected")
         self.assertEqual(log["rejections"], ["wheel recontact", "engine"])
 
+    def test_distance_at_book_liftoff_speed(self):
+        rows = [dict(kias=60., ft=1000.), dict(kias=68., ft=1100.), dict(kias=70., ft=1150.)]
+        self.assertAlmostEqual(card.distance_at_speed(rows, 69.), 1125.)
+        self.assertIsNone(card.distance_at_speed(rows, 75.))
+
+    def test_light_weight_feed_forward_only(self):
+        self.assertEqual(card.SPEEDS[3150]["feed"], .145)
+        s = dict(time=5., pitch=-1., Q=0., stick_pitch=.5, bank=0., P=0., R=0., kias=65., error_deg=0., lateral_m=0.)
+        heavy = card.pilot(s, 2., dt=.1)["pitch"]
+        light = card.pilot(s, 2., dt=.1, feed=card.SPEEDS[2600]["feed"])["pitch"]
+        self.assertGreater(light, heavy)
     def test_pilot_ignores_contact_bounce_and_limits_pitch_rate(self):
         state = dict(time=0, wheels=2, kias=71., pitch=-1.7, bank=0., P=0., Q=1.3, R=0.,
                      error_deg=0., lateral_m=0., stick_pitch=0.)

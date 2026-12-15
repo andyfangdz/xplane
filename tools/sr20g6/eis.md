@@ -101,12 +101,15 @@ dial faces and inverted active keys follow the stock X1000.
   tick. **DCLTR** hides normal graphs while retaining abnormal CHT.
 * **[ASSIST](https://static.garmin.com/pumac/190-02183-03_a.pdf#page=127)**
   initially highlights the hottest EGT. A reduction of 0.005 in mixture
-  ratio and 0.05 GPH arms the detector. A 5 °F fall from a measured maximum
-  records a peak. Cyan markers show all recorded peaks. If two or more
-  cylinders cross the threshold in the same sample, ASSIST omits any
-  first or last label that would require guessing their order. Delta
-  is the first cylinder's current EGT minus its peak. It shows dashes
-  if there is no unique first cylinder. The thresholds are simulator
+  ratio and 0.05 GPH arms the detector. A cylinder has peaked once it has
+  stayed at least 5 °F below its highest reading for two seconds without a
+  break while the pilot leans (1.24; before, a single 5 °F sample did, so
+  probe noise could mark a peak). The order of peaks is the order of the
+  times each cylinder reached its highest reading, so the first and last
+  labels survive two cylinders confirming together; only peaks at the very
+  same moment leave the label out. Cyan markers show all recorded peaks.
+  Delta is the first cylinder's current EGT minus its peak, dashes if
+  there is no unique first cylinder. The thresholds are simulator
   estimates. Leaving the page resets tracking.
 * **Electrical** reads two alternators, battery 1, essential bus and two
   main buses. Positive battery amps mean charge. Low alternator current
@@ -153,10 +156,20 @@ follow the handbook, so the reading is as good as the deck.
   display shows at full rich is not published.
 * Below 2,400 RPM or 14 inHg (idle, taxi, run-up, low-power descent) the
   deck does nothing and the reading is X-Plane's own engine. The handbook
-  gives no percent power there and nothing has been compared.
+  gives no percent power there and nothing has been compared. This stays an
+  estimate in 1.24: no public IO-390 part-throttle data was found to fit
+  against, and the run-up checks that matter there (magneto drop, idle
+  speed) are judged in RPM, not percent.
 * The handbook tables start at 2,000 ft. At sea level the plane
   extrapolates to roughly 95 to 97% at full throttle and 2,700 RPM leaned to best
-  power. No takeoff has been flown as a power check.
+  power; the 1.24 [takeoff](takeoff.md) trials measured about 202 hp
+  (94 %) at the static 2,650 to 2,700 RPM. Lycoming rates the IO-390 at
+  215 hp at 2,700 RPM and full throttle at sea level, so the reading is 3
+  to 6 % under the bare-engine rating. That is left as is on purpose: an
+  installed engine loses some manifold pressure in the filter and induction,
+  the static RPM is below 2,700, and raising it would shorten a takeoff
+  roll that now matches the handbook. Treat the
+  sea-level figure as an estimate.
 * The reading is true shaft power. The handbook says the real display
   works percent power out from manifold pressure, outside air temperature,
   pressure altitude, engine speed and fuel flow. A worn or failing engine
@@ -186,6 +199,17 @@ fuel divided by current flow gives endurance in hours and minutes. Range
 uses endurance and groundspeed. Economy uses groundspeed divided by flow.
 Unavailable calculations show dashes. The remaining quantity can differ
 from the sum of the tank gauges.
+
+The starting value (1.24): X-Plane sets its initial-fuel register when the
+aircraft loads to the aircraft file's default fill, half of 56 gal, not
+to the fuel actually loaded, so before 1.24 a flight with 36 gal aboard
+started at 28. The Garmin system counts from the last time the pilot set
+it (Cirrus Perspective pilot's guide, fuel calculations); a flight that
+loads with fuel aboard stands for an aircraft whose pilot set it at
+fuelling. Until the engine first runs or a figure is entered, the plugin
+keeps the starting value equal to the fuel in the tanks, so a fuel load
+made after the flight loads is followed too. A register already counting
+is left alone. The power-up prompt still asks for the figure.
 
 1. Select **FUEL-W&B**. **FULL** selects 56 gallons and **TABS** selects 26.
    The inner FMS knob changes one gallon per detent and the outer changes ten.
@@ -244,8 +268,9 @@ OAT and density altitude need an available ADC and temperature probe
 on the same path. This check applies to the custom ENGINE page.
 ASSIST and fuel entry become unavailable. The air data group remains
 independent. The totalizer registers stay under X-Plane's control during
-the failure. Replay, native overlays and disabling the custom instruments
-return the indications to X-Plane. Pausing freezes the sampled readings
+the failure. Replay, the startup pages, the MFD's native overlays and
+disabling the custom instruments return the indications to X-Plane. The
+PFD's native windows open beside them. Pausing freezes the sampled readings
 and alert timers. A dual GPS fault can invalidate the displayed
 forecasts during pause. Recovery requires a new flight-loop sample.
 

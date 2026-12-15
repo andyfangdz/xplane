@@ -76,3 +76,14 @@ All five sessions for this revision ended cleanly and passed protected-state che
 * This is an independent simulation. It retains Laminar's X1000 navigation, autopilot and FMOD audio. The custom engine instruments do not reproduce all Perspective+ software, timed alerts, reversionary behavior or electrical pages. Oxygen pressure, airframe contours and small hardware retain donor approximations.
 * Engine wear, deposits and service effects are estimates. See [condition](condition.md). The numbers above describe an undamaged model near ISA, with wheel fairings. Hot and high operations, high-power cruise, icing, crosswinds, turns at the stall, maximum braking and unpaved surfaces have no validated performance claim here.
 * The [VPforce profile](forces.md) derives trim compensation from simulated deflections. It retains the configured force limits. No motor was driven for this test. Grip forces, breakout, travel, damping and real-aircraft feel require separate physical measurements.
+
+## 1.24 airframe checks
+
+Scripted cards on trial copies and the merged 1.24 build; no hand flying. Details and acceptance in the linked guides.
+
+* Take-off ([takeoff](takeoff.md)): 3,150 lb at 0, 15, 20 and 40 °C within 5% roll and 7% total (−2.9% to +2.0% roll); 2,600 lb at or just past the limit (acceleration 4.5 to 7% long). Pressure-altitude rows not flown: the simulator ignored pressure changes.
+* Maximum-braking landing ([landing](landing.md)): 0, 15 and 30 °C within 5% roll (+0.8% to +3.1%) and 7% total.
+* Stalls ([stalls](stalls.md)): power-off breaks within 1 KCAS clean and at 50%, +2.4 KCAS at full flaps; warning 5.5 to 8.7 kt; one clean card dropped a wing 22° with controls fixed (its repeat 3°).
+* Glide ([trial](trial.md)): windmilling 8.91:1 at 100 KIAS against about 9:1; idle 9.00:1 at 100 KIAS and 9.59:1 at 89 KIAS after the idle drag correction, with no handbook figure to compare.
+* Climb and cruise regression ([matrix](matrix.md)): nine cards unchanged from 1.20.
+* Roll, sideslip and flap/go-around trim: [controls](controls.md).

@@ -42,12 +42,13 @@ class PhysicalModel(unittest.TestCase):
         self.assertEqual(values.keys(), airframe.SETTINGS.keys())
         return values
 
-    def test_rolling_fit_does_not_change_brakes(self):
-        brakes = (b"P acf/_brake_co 1.000000000\r\nP _gear/0/_gear_brakes 0\r\n"
+    def test_rolling_and_brake_fit_keep_the_braked_wheels(self):
+        wheels = (b"P _gear/0/_gear_brakes 0\r\n"
                   b"P _gear/1/_gear_brakes 1\r\nP _gear/2/_gear_brakes 1\r\n")
-        self.converted(self.fixture + brakes)
-        self.assertTrue(self.acf.read_bytes().endswith(brakes))
-        self.assertEqual(self.acf.read_bytes().count(b"P acf/_roll_co 0.074000000\r\n"), 1)
+        self.converted(self.fixture + wheels)
+        self.assertTrue(self.acf.read_bytes().endswith(wheels))
+        self.assertEqual(self.acf.read_bytes().count(b"P acf/_brake_co 0.550000000\r\n"), 1)
+        self.assertEqual(self.acf.read_bytes().count(b"P acf/_roll_co 0.030000000\r\n"), 1)
 
     def test_station_moments(self):
         fields = self.converted(self.fixture)
@@ -70,9 +71,9 @@ class PhysicalModel(unittest.TestCase):
     def test_wheelbase_track_and_static_loads(self):
         # Uncompressed strut lengths in feet, forward and outboard angles in degrees.
         fields = self.converted(self.fixture)
-        self.assertAlmostEqual(fields["acf/_roll_co"], .074)
+        self.assertAlmostEqual(fields["acf/_roll_co"], .03)
         for i in (0, 1):
-            self.assertAlmostEqual(fields[f"acf/_idle_rat/{i}"], 1.34)
+            self.assertAlmostEqual(fields[f"acf/_idle_rat/{i}"], 1.326)
         nose = fields["_gear/0/_gear_z"] - 3.280839920 * sin(radians(45))
         main = fields["_gear/1/_gear_z"]
         self.assertEqual(main, fields["_gear/2/_gear_z"])

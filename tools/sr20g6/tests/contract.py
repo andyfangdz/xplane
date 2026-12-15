@@ -33,7 +33,9 @@ needed = {name for module in ("flight.rs", "engine", "instruments", "electrics",
 catalog = args.out / "catalog.txt"
 lines = args.catalog.read_text(encoding="utf8", errors="replace").splitlines()
 found = {row.split("\t")[0]: row for row in lines if row.split("\t")[0] in needed}
-needed = {n for n in needed if not n.startswith(("sim/flight_controls/", "sim/instruments/barometer_stby_"))}
+# Commands, not datarefs.
+needed = {n for n in needed if not n.startswith(("sim/flight_controls/", "sim/instruments/barometer_stby_",
+                                                "sim/operation/auto_start", "sim/operation/quick_start"))}
 assert set(found) == needed, needed - set(found)
 # XPLM exposes both [16][12] cylinder arrays as 192 contiguous floats.
 catalog.write_text("\n".join(found.values()).replace("float[16][12]", "float[192]") + "\n")
@@ -119,7 +121,7 @@ expect sim/aircraft2/engine/engine_friction_ratio 0.379 0.381
 expect @coupled 0 0
 set sim/time/paused 1
 wait 0.1
-expect sim/aircraft2/engine/engine_friction_ratio 1 1
+expect sim/aircraft2/engine/engine_friction_ratio 0.379 0.381
 set sim/time/paused 0
 set sim/cockpit2/engine/actuators/starter_hit[0] 1
 wait 0.1
@@ -227,6 +229,18 @@ expect @since_service_h 52 53
 expect @wear 0.5 0.51
 set sim/time/paused 1
 wait 0.1
+expect @active 1 1
+expect sim/operation/override/override_throttles 1 1
+expect sim/operation/override/override_prop_pitch 1 1
+expect @bsfc_ratio 0.6 2
+expect sim/cockpit2/engine/indicators/CHT_CYL_deg_cel[4] -17.78 -17.77
+expect sim/aircraft2/engine/max_power_limited_watts 103000 176000
+set sim/time/paused 0
+wait 0.1
+expect @active 1 1
+expect sim/operation/override/override_prop_pitch 1 1
+set sim/operation/prefs/replay_mode 1
+wait 0.1
 expect @active 0 0
 expect sim/operation/override/override_throttles 0 0
 expect sim/aircraft/overflow/acf_stall_warn_alpha 11 11
@@ -236,14 +250,6 @@ expect sim/aircraft/overflow/SFC_best_pwr_lo_recip 7.99e-8 8.01e-8
 expect sim/operation/override/override_prop_pitch 0 0
 expect sim/cockpit2/engine/indicators/CHT_CYL_deg_cel[4] 154 154
 expect sim/cockpit2/engine/indicators/EGT_CYL_deg_cel[5] 605 605
-expect sim/aircraft2/engine/max_power_limited_watts 160325 160325
-set sim/time/paused 0
-wait 0.1
-expect @active 1 1
-expect sim/operation/override/override_prop_pitch 1 1
-set sim/operation/prefs/replay_mode 1
-wait 0.1
-expect @active 0 0
 expect sim/aircraft2/engine/max_power_limited_watts 160325 160325
 set sim/operation/prefs/replay_mode 0
 wait 0.1
@@ -371,10 +377,15 @@ expect @blade_deg 6.49 6.51
 set sim/operation/failures/rel_prpfin0 0
 set sim/operation/failures/rel_oilpmp0 6
 wait 0.2
-expect @oil_supply 0 0
-expect @starvation 1 1
-expect @power_loss 0.959 0.961
-expect sim/aircraft2/engine/max_power_limited_watts 4480 7190
+expect @oil_delivery 0.85 0.95
+expect @power_loss 0 0
+wait 8
+expect @oil_delivery 0 0.02
+expect @starvation 0.99 1
+expect @oil_psi 0 2
+expect @power_loss 0 0
+expect @oil_damage 0.001 0.03
+expect sim/aircraft2/engine/max_power_limited_watts 103000 176000
 set @enabled 0
 wait 0.1
 expect sim/aircraft2/engine/max_power_limited_watts 160325 160325
@@ -435,6 +446,12 @@ controls=[
     ("com2", "sim/operation/failures/rel_com2"),
     ("xpndr", "sim/operation/failures/rel_xpndr"),
     ("dme", "sim/operation/failures/rel_dme"),
+    ("cabin_lights", "sim/operation/failures/rel_lites_ins"),
+    ("cabin_lights", "sim/operation/failures/rel_clights"),
+    ("ac_cond", "sim/operation/failures/rel_HVAC"),
+    ("cabin_fan", "sim/operation/failures/rel_HVAC"),
+    ("keypads", "sim/operation/failures/rel_otto"),
+    ("audio", "sim/operation/failures/rel_marker"),
     ("mech_pump", "sim/operation/failures/rel_fuepmp0"),
     ("flow", "sim/operation/failures/rel_FF_ind0"),
 ]
@@ -522,7 +539,7 @@ wait 0.2
 expect @cb_pump_open 0 0
 set sim/time/paused 1
 wait 0.1
-expect sim/cockpit2/electrical/plugin_bus_load_amps[0] 0 0
+expect sim/cockpit2/electrical/plugin_bus_load_amps[0] 1.27 2.20
 set sim/time/paused 0
 wait 0.1
 expect sim/cockpit2/electrical/plugin_bus_load_amps[0] 1.27 2.20

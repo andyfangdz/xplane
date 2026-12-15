@@ -28,6 +28,15 @@ Those percentages can differ.
 The following controls are part of the aircraft's OBJ8 and XLua files.
 They remain available when the custom MFD gauges are hidden.
 
+* **Circuit breakers.** All 47 breakers sit on the left side of the
+  centre console in the SR20 layout. Click a cap to pull or reset it; a
+  pulled cap stands out. See [the breaker panel](geometry.md#breaker-panel)
+  and [electrics.md](electrics.md).
+* **MD302 standby.** The standby instruments follow the plugin's model of
+  the module: its own battery, a five-second start, a ground shutdown
+  countdown and its own failure. See
+  [Standby attitude module](electrics.md#standby-attitude-module).
+
 * **Fuel selector.** Turn the selector between LEFT and RIGHT using its
   outer handle. Before selecting either OFF position, click the small
   raised release on the selector or bind `sr20g6/field/fuel_release`.
@@ -95,6 +104,62 @@ They remain available when the custom MFD gauges are hidden.
   The donor's altitude-dependent speed placard is removed. The bolster
   placard prohibits known icing. Text is condensed to fit the donor UVs.
 
+### Cockpit control audit
+
+`tools/sr20g6/cockpit_audit.py <package>` reads the cockpit object the
+ACF flags for clicks, lists every manipulator (type, command or dataref,
+centre after static animation offsets) and checks that each target is a
+command or writable dataref that X-Plane, the converted XLua scripts or
+the plugin provides. It then maps every control the POH normal and
+emergency checklists use to a manipulator, and exits 1 on a gap.
+`tests/test_cockpit_audit.py` pins the checklist; with `SR20_AIRCRAFT`
+set to a built package it also runs the audit. Result on the 1.24 trial
+build (267 manipulators, none with an unknown target):
+
+| Control | POH | Manipulator | Target | Centre (m) |
+| --- | --- | --- | --- | --- |
+| BAT 1 switch | 4 Before Starting Engine | command_switch_up_down ×1 | `sim/electrical/battery_1_on` | -0.425 1.475 -0.859 |
+| BAT 2 switch | 4 Before Starting Engine | command_switch_up_down ×1 | `sim/electrical/battery_2_on` | -0.439 1.475 -0.859 |
+| ALT 1 switch | 4 Before Starting Engine; 3A ALT 1 caution | command_switch_up_down ×1 | `sim/electrical/generator_1_on` | -0.410 1.475 -0.859 |
+| ALT 2 switch | 4 Before Starting Engine; 3A ALT 2 caution | command_switch_up_down ×1 | `sim/electrical/generator_2_on` | -0.395 1.475 -0.859 |
+| AVIONICS switch | 4 Before Taxiing; 3 smoke and fume | command_switch_up_down ×1 | `sim/systems/avionics_on` | -0.380 1.475 -0.859 |
+| Ignition / starter key | 4 Starting Engine; 3 engine failure | command_knob ×1 | `sim/ignition/ignition_up_1` | -0.515 1.528 -0.884 |
+| Throttle | 4 throughout | drag_axis ×1 | `sim/cockpit2/engine/actuators/throttle_beta_rev_ratio[0]` | 0.016 1.285 -0.425 |
+| Mixture | 4 throughout; 3 engine fire | drag_axis ×1 | `sim/cockpit2/engine/actuators/mixture_ratio[0]` | 0.040 1.237 -0.434 |
+| Fuel selector | 4 Before Starting Engine; 3 engine failure | command_knob ×1 | `laminar/sr22/fuel_sel_right` | -0.002 1.232 -0.354 |
+| Fuel selector OFF release | 7-40; 3 engine fire | command ×1 | `sr20g6/field/fuel_release` | -0.010 1.240 -0.363 |
+| Boost pump | 4 Before Takeoff; 3 engine partial power loss | command_switch_up_down ×1 | `laminar/sr22/switch/boost_pump_up` | -0.033 1.220 -0.454 |
+| Flaps | 4 Before Takeoff, Landing | command_knob ×1 | `sim/flight_controls/flaps_down` | 0.035 1.261 -0.640 |
+| Pitot heat | 4 Before Takeoff; 3 unintentional icing | command_switch_up_down ×1 | `sim/ice/pitot_heat0_on` | -0.299 1.475 -0.859 |
+| Alternate induction air | 3 engine partial power loss; 7-32 | drag_axis ×1 | `laminar/sr22/alt_air_pull` | -0.105 1.159 -0.962 |
+| Alternate static source | 3A static source blocked; 7-67 | command ×1 | `sim/ice/alternate_static_port` | -0.105 1.013 -0.927 |
+| Parking brake | 4 Before Starting Engine, Shutdown | command ×1 | `sim/flight_controls/park_brake_valve_toggle` | -0.329 1.314 -0.826 |
+| CAPS handle | 3 CAPS deployment | command ×1 | `sr20g6/caps/pull_handle` | 0.000 2.026 -0.169 |
+| CAPS cover and pin | 4 Preflight; 3 CAPS deployment | command ×2 | `sr20g6/caps/toggle_pin` | -0.085 1.955 -0.169 |
+| Autopilot engage | 4 Climb; 3A autopilot | command ×1 | `sim/GPS/g1000n1_ap` | -0.018 1.355 -0.689 |
+| Autopilot lateral modes | 4 Climb | command ×2 | `sim/GPS/g1000n1_nav` | -0.035 1.338 -0.679 |
+| Autopilot vertical modes | 4 Climb | command ×2 | `sim/GPS/g1000n1_flc` | 0.034 1.360 -0.693 |
+| Autopilot LVL | 3 spatial disorientation | command ×1 | `sim/autopilot/return_to_level` | -0.001 1.355 -0.689 |
+| AP disconnect / trim interrupt | 3A autopilot or trim failure | command ×2 | `sim/autopilot/ap_disc_trim_interrupt` | 0.495 1.570 -0.656 |
+| Electric pitch trim | 4 Before Takeoff; 3A trim failure | command ×2 | `sim/flight_controls/pitch_trim_up_elec` | 0.493 1.550 -0.616 |
+| Electric roll trim | 3A trim failure | command ×2 | `sim/flight_controls/aileron_trim_left` | 0.483 1.560 -0.621 |
+| NAV lights | 4 Before Taxiing | command_switch_up_down ×1 | `sim/lights/nav_lights_on` | -0.362 1.475 -0.859 |
+| Strobe lights | 4 Before Takeoff | command_switch_up_down ×1 | `sim/lights/strobe_lights_on` | -0.347 1.475 -0.859 |
+| Landing lights | 4 Before Takeoff | command_switch_up_down ×1 | `sim/lights/landing_01_light_on` | -0.332 1.475 -0.859 |
+| INSTRUMENT dimmer | 3A flight displays too dim | axis_knob ×1 | `sim/cockpit2/switches/instrument_brightness_ratio[0]` | -0.200 1.481 -0.847 |
+| Display backup | 3A display failure | command ×1 | `sim/GPS/G1000_display_reversion` | -0.100 1.697 -0.936 |
+| Cabin doors | 4 Before Starting Engine | command_switch_up_down ×1 | `sim/flight_controls/door_open_1` | -0.509 1.595 0.001 |
+| Cabin fan / air conditioning | 3 smoke and fume elimination | command_knob ×2 | `laminar/sr22/fan_speed_right` | 0.295 1.565 -0.850 |
+| Audio panel COM select | 3A communications failure | command ×1 | `sim/audio_panel/transmit_audio_com1` | -0.044 1.312 -0.664 |
+| Standby altimeter setting | 4 Before Takeoff; 7-20 | none: the MD302 knob is part of a 2-D panel instrument; set it in the Systems window (STANDBY BARO) or with sim/instruments/barometer_stby_* | ` |  |
+| Circuit breakers | 3 and 3A, many | command ×47 | `sr20g6/field/cb_conv_lights` | -0.068 0.903 -0.869 |
+
+The MD302 baro knob is part of the 2-D standby instrument, which has no
+3-D manipulator of its own. Set the standby altimeter with STANDBY BARO
+in the Systems window or `sim/instruments/barometer_stby_up`/`_down`.
+The audit proves only that each click writes something the simulator
+honours; reach from the pilot's eye and VR were checked only in the
+pictures named in [electrics.md](electrics.md).
 ## Instrument configuration
 
 | Field | Configured value | Printed pages |

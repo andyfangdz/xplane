@@ -31,7 +31,7 @@ class Fixture:
 
 
 def arguments():
-    return SimpleNamespace(version=122, xplane=Path("."), out=Path("."), acf=card.t.PATH)
+    return SimpleNamespace(version=122, xplane=Path("."), out=Path("."), acf=card.t.PATH, pointer=False)
 
 
 class WindowsCardTests(unittest.TestCase):

@@ -32,26 +32,51 @@ REFS.update({k: t.REFS[k] for k in ("thrust_n", "shaft_w", "blade_deg", "cg_offs
 REFS.update(min_pitch_deg=FINE, rolling_co=ROLL, torque_nm="sim/flightmodel/engine/ENGN_TRQ",
             governor_rpm=t.MOD + "governor_rpm")
 LOADING = {"stations": [400, 230, 0], "fuel": [168, 168]}
+# Same stations as the trial.py cruise and climb cards at each handbook weight.
+LOADINGS = {3150: LOADING, 2600: {"stations": [200, 0, 0], "fuel": [108, 108]}}
+# POH 5-20/5-21 approximate liftoff and 50 ft speeds. The short-field rotation
+# cue is 71 KIAS at 3,150 lb (POH 4-16); the 2,600 lb cue keeps the same
+# 4 kt margin below the published liftoff speed.
+# Rotation cues: the 3,150 lb cue is the handbook's; at 2,600 lb the scripted
+# pilot's nose lift lags about 4 kt at the forward pilot-only CG (SR20FE_GA1
+# b-to-2600), so it starts earlier to lift off at the handbook speed.
+# feed: the pilot's fixed back-stick share during rotation. At 2,600 lb with
+# only the pilot aboard (forward centre of gravity) 0.145 held the nose
+# down until 73 KIAS (SR20FE_SQ2 air-p-to-2600-*).
+SPEEDS = {3150: dict(liftoff=75, crossing=81, rotate=71., feed=.145),
+          2600: dict(liftoff=69, crossing=75, rotate=61., feed=.35)}
 FEET = 1 / .3048
 ROTATION = 71.
 CLIMB_PITCH = 5.15
+FIELD_FT = 171.
+# Distance acceptance in percent: ground roll, then distance over 50 ft. See takeoff.md.
+LIMITS = dict(roll_ft=5., total_ft=7.)
 
 
-def request(acf=t.PATH):
+def pressure_altitude(qnh_hpa, field_ft=FIELD_FT):
+    """Standard-atmosphere pressure altitude of the field for an altimeter setting."""
+    station = qnh_hpa * (1 - 6.87535e-6 * field_ft) ** 5.2559
+    return (1 - (station / 1013.25) ** (1 / 5.2559)) / 6.87535e-6
+
+
+def request(acf=t.PATH, oat=None, qnh=1013.25):
     args = SimpleNamespace(alt=0, lead=0, offset=0, climbing=False, acf=acf)
     data = t.request(args, dict(ktas=0))["data"]
     del data["lle_air_start"]
     data.update(runway_start={"airport_id": "KCDW", "runway": "22"}, ai_aircraft=[])
+    # A lower altimeter setting raises the field's pressure altitude, so one
+    # runway covers the handbook's altitude rows at the right air density.
     data["weather"]["definition"].update(
         latitude_in_degrees=40.878303, longitude_in_degrees=-74.278445,
-        elevation_in_meters=171/FEET, temperature_in_degrees_celsius=14.66)
+        elevation_in_meters=171/FEET, altimeter_setting_in_hpa=qnh,
+        temperature_in_degrees_celsius=14.66 if oat is None else oat)
     return {"data": data}
 
 
-def reference(pa, oat):
+def reference(pa, oat, weight=3150):
     with (t.HERE / "poh/ground.csv").open(encoding="utf-8-sig", newline="") as file:
         rows = [r for r in csv.DictReader(file) if r["phase"] == "takeoff"
-                and r["weight_lb"] == "3150" and r["flaps_pct"] == "50"]
+                and r["weight_lb"] == str(weight) and r["flaps_pct"] == "50"]
 
     def distance(key):
         levels = {}
@@ -61,8 +86,12 @@ def reference(pa, oat):
             levels.setdefault(h, []).append((temp, float(row[key])))
         return t.interpolate([(h, t.interpolate(points, oat)) for h, points in levels.items()], pa)
 
-    return dict(pa_ft=pa, oat_c=oat, gph=t.max_flow(pa), roll_ft=distance("roll_ft"),
-                total_ft=distance("total_ft"), liftoff_kias=75, crossing_kias=81)
+    speeds = SPEEDS[weight]
+    # The placard schedule is for a standard day; full rich gives less in warm air.
+    gph = t.max_flow(pa, oat) if oat > 15 - .00198*pa + 2 else t.max_flow(pa)
+    return dict(pa_ft=pa, oat_c=oat, gph=gph, roll_ft=distance("roll_ft"),
+                total_ft=distance("total_ft"), liftoff_kias=speeds["liftoff"],
+                crossing_kias=speeds["crossing"], weight_lb=weight)
 
 
 def relative(s, origin):
@@ -103,7 +132,7 @@ def smoothstep(u):
     return u*u*(3-2*u)
 
 
-def pilot(s, rotating, climb_pitch=CLIMB_PITCH, dt=.04):
+def pilot(s, rotating, climb_pitch=CLIMB_PITCH, dt=.04, crossing=81., feed=.145):
     # Positive yaw commands right rudder. Heading control alone cannot remove
     # displacement from the runway centerline, hence the small track intercept.
     yaw = .28 - .0024*min(85, s["kias"]) - .095*(s["error_deg"] +
@@ -115,18 +144,32 @@ def pilot(s, rotating, climb_pitch=CLIMB_PITCH, dt=.04):
         # follow a smooth pilot motion independent of the contact switches.
         elapsed = s["time"] - rotating
         rotation = 1.55 + 1.3*elapsed
-        climb = climb_pitch + clamp(.48*(s["kias"] - 81), 2)
+        climb = climb_pitch + clamp(.48*(s["kias"] - crossing), 2)
         blend = smoothstep((elapsed-1.9)/1.5)
         goal = rotation + (climb-rotation)*blend
         desired = smoothstep((elapsed+.04)/.65)*(
-            .145 + .045*(goal - s["pitch"]) - (.025-.007*blend)*s["Q"])
+            feed + .045*(goal - s["pitch"]) - (.025-.007*blend)*s["Q"])
         pitch = s["stick_pitch"] + clamp(desired - s["stick_pitch"], .54*max(0., min(.10, dt)))
-    return dict(yaw=clamp(yaw, .9), roll=clamp(roll, .45), pitch=clamp(pitch, .40))
+    # Up to 0.7 of back stick: at 2,600 lb with only the pilot aboard (forward
+    # centre of gravity) 0.40 did not lift the nose before 73 KIAS (SR20FE_SQ1
+    # air-to-2600-isa); 3,150 lb rotations never use more than 0.3.
+    return dict(yaw=clamp(yaw, .9), roll=clamp(roll, .45), pitch=clamp(pitch, .70))
+
+
+def set_pressure(api, qnh):
+    """Move the sea-level pressure after the load: X-Plane 12.4 ignores the
+    altimeter setting in a /flight request's weather definition."""
+    if abs(qnh - 1013.25) < .01:
+        return
+    for ref, value in (("sealevel_pressure_pas", qnh*100.), ("qnh_pas", qnh*100.),
+                       ("update_immediately", 1)):
+        api.set_dataref("sim/weather/region/" + ref, value)
 
 
 def prepare(api, args, log):
     api.command("sim/autopilot/servos_fdir_yawd_off", .2)
-    for key, weights in LOADING.items():
+    weight = log.setdefault("weight_lb", 3150)
+    for key, weights in LOADINGS[weight].items():
         ref = t.WT + key
         target = [w*t.KG for w in weights] + [0.]*(len(api.get_raw(ref))-len(weights))
         api.set_dataref(ref, target)
@@ -138,29 +181,31 @@ def prepare(api, args, log):
     for ref, value in {BRAKE: 1., t.THROTTLE: .08, t.MIXTURE: 1., c.FLAPS: .5,
                        REFS["trim"]: 0., **dict.fromkeys(c.YOKE.values(), 0.)}.items():
         api.set_dataref(ref, value)
+    set_pressure(api, log.get("qnh_hpa") or 1013.25)
     t.pause(api, False, 30)
     api.command(PUMP + "_boost", .2)
     deadline = time.monotonic() + 55
     while time.monotonic() < deadline:
         s = read(api, log, "settling")
         if s["time"] > 4 and s["wheels"] == 3 and s["groundspeed"] < .12 and s["pump"] and (
-                s["applied"] > .97 and abs(s["flaps"]-.5) < .01 and s["running"]):
+                s["applied"] > .97 and abs(s["flaps"]-.5) < .01 and s["running"]) and (
+                abs(s["pa_ft"] - log.get("expected_pa_ft", FIELD_FT)) < 60):
             break
         if s["time"] > 16:
             raise RuntimeError("Runway or controls did not settle")
         time.sleep(.25)
     else:
         raise TimeoutError("Runway load stalled")
-    if abs(s["true_psi"] - 209.6) > 3 or abs(s["pa_ft"] - 171) > 50:
+    if abs(s["true_psi"] - 209.6) > 3 or abs(s["pa_ft"] - log.get("expected_pa_ft", FIELD_FT)) > 60:
         raise RuntimeError("Unexpected runway heading or altitude")
-    log["target"] = reference(s["pa_ft"], s["oat_c"])
+    log["target"] = reference(s["pa_ft"], s["oat_c"], weight)
     api.set_dataref(t.THROTTLE, 1.)
     stable = 0
     start = s["time"]
     while time.monotonic() < deadline:
         time.sleep(.33)
         s = read(api, log, "runup")
-        if s["groundspeed"] > .5 or s["wheels"] != 3 or abs(s["kg"] - 3150*t.KG) > 1:
+        if s["groundspeed"] > .5 or s["wheels"] != 3 or abs(s["kg"] - weight*t.KG) > 1:
             raise RuntimeError("Brakes failed to hold or aircraft mass incorrect")
         if s["time"] - start > 16:
             break
@@ -203,12 +248,23 @@ def fly(api, log, origin):
             log["rotation_kias"] = s["kias"]
         if s["height_ft"] >= 50:
             return
-        inputs = s["commands"] = pilot(s, rotating, log["pilot"]["climb_pitch"], s["time"] - previous)
+        speeds = SPEEDS[log.get("weight_lb", 3150)]
+        inputs = s["commands"] = pilot(s, rotating, log["pilot"]["climb_pitch"], s["time"] - previous,
+                                       speeds["crossing"], speeds["feed"])
         previous = s["time"]
         for axis, value in inputs.items():
             if abs(value - s["stick_" + axis]) > .004:
                 api.set_dataref(c.YOKE[axis], value)
     raise TimeoutError("No 50 ft crossing")
+
+
+def distance_at_speed(samples, kias):
+    """Ground distance where the indicated airspeed first reaches kias,
+    interpolated; None if it never does. Independent of the rotation."""
+    for a, b in zip(samples, samples[1:]):
+        if a["kias"] < kias <= b["kias"]:
+            return a["ft"] + (kias - a["kias"])/(b["kias"] - a["kias"])*(b["ft"] - a["ft"])
+    return None
 
 
 def score(log):
@@ -228,10 +284,15 @@ def score(log):
         roll_bracket_ft=[a["ft"], b["ft"]], crossing_bracket_ft=[x["ft"], y["ft"]],
         slope_pct=100*(a["elevation_m"] - start["elevation_m"])*FEET/a["ft"])
     errors = log["error_pct"] = {k: 100*(result[k]-target[k])/target[k] for k in ("roll_ft", "total_ft")}
+    # Not scored: distance to the handbook lift-off speed against the handbook
+    # roll, a measure of acceleration that does not depend on the rotation.
+    at_speed = result["ft_at_book_liftoff_kias"] = distance_at_speed(samples, target["liftoff_kias"])
+    result["accel_error_pct"] = 100*(at_speed/target["roll_ft"] - 1) if at_speed else None
     reasons = log["rejections"] = []
     if any(p["wheels"] for p in samples[lift:]):
         reasons.append("wheel recontact")
-    if abs(result["liftoff_kias"] - 75) > 3 or abs(result["crossing_kias"] - 81) > 3:
+    if (abs(result["liftoff_kias"] - target["liftoff_kias"]) > 3
+            or abs(result["crossing_kias"] - target["crossing_kias"]) > 3):
         reasons.append("liftoff or obstacle speed")
     if abs(result["slope_pct"]) > .2:
         reasons.append("runway slope")
@@ -241,22 +302,27 @@ def score(log):
         reasons.append("sample gap")
     for name, check in {
         "configuration": lambda p: p["pump"] != 1 or abs(p["flaps"]-.5) > .01 or abs(p["trim"]) > .01,
-        "weight": lambda p: abs(p["kg"]-3150*t.KG) > 1,
+        "weight": lambda p: abs(p["kg"]-target.get("weight_lb", 3150)*t.KG) > 1,
         "engine": lambda p: p["throttle"] < .995 or abs(p["rpm"]-2700) > 75 or p["power_loss"] > .001,
         "fuel flow": lambda p: abs(p["gph"]-target["gph"]) > 1,
-        "weather": lambda p: p["wind_mps"] > .3 or abs(p["oat_c"] - 15 + .00198*p["pa_ft"]) > 2,
+        "weather": lambda p: p["wind_mps"] > .3 or abs(p["oat_c"] - log.get(
+            "requested_oat_c", 15 - .00198*p["pa_ft"])) > 2,
     }.items():
         if any(check(p) for p in [start, *samples]):
             reasons.append(name)
+    log["limits_pct"] = LIMITS
     log["status"] = ("rejected" if reasons else "diagnostic_only" if log.get("perturbations") or log.get("set") or log.get("pilot_variant")
-                     else "out_of_tolerance" if max(map(abs, errors.values())) > 10
+                     else "out_of_tolerance" if any(abs(errors[k]) > v for k, v in LIMITS.items())
                      else "within_tolerance_pending_log_review")
 
 
 def run(api, args, log):
-    log["pilot"] = dict(rotate_kias=getattr(args, "rotate_kias", ROTATION),
+    weight = log.setdefault("weight_lb", getattr(args, "weight", 3150))
+    log.setdefault("expected_pa_ft", pressure_altitude(getattr(args, "qnh", 1013.25)))
+    rotate = SPEEDS[weight]["rotate"]
+    log["pilot"] = dict(rotate_kias=getattr(args, "rotate_kias", None) or rotate,
                         climb_pitch=getattr(args, "climb_pitch", CLIMB_PITCH))
-    log["pilot_variant"] = log["pilot"] != dict(rotate_kias=ROTATION, climb_pitch=CLIMB_PITCH)
+    log["pilot_variant"] = log["pilot"] != dict(rotate_kias=rotate, climb_pitch=CLIMB_PITCH)
     t.load(api, args, log)
     api.require_datarefs([*REFS.values(), *c.FOREIGN, c.FLAPS, PUMP])
     # Opening the valve drops line pressure, so restore the valve before the brake.
@@ -331,19 +397,29 @@ def main():
     parser.add_argument("--rolling-co", type=float, help="Temporary rolling friction, diagnostics only")
     parser.add_argument("--set", action="append", metavar="DATAREF=VALUE",
                         help="Temporary tunable value as in trial.py, diagnostics only")
-    parser.add_argument("--rotate-kias", type=float, default=ROTATION, help="Pilot rotation cue, diagnostic variants")
+    parser.add_argument("--rotate-kias", type=float, help="Pilot rotation cue, diagnostic variants")
     parser.add_argument("--climb-pitch", type=float, default=CLIMB_PITCH, help="Pilot pitch reference, diagnostic variants")
+    parser.add_argument("--weight", type=int, choices=sorted(LOADINGS), default=3150, help="Handbook table weight, lb")
+    parser.add_argument("--qnh", type=float, default=1013.25,
+                        help="Altimeter setting, hPa; lower values raise the field's pressure altitude")
+    parser.add_argument("--oat", type=float, help="Field temperature, C (default ISA at the pressure altitude)")
     args = parser.parse_args()
     if args.fine_stop is not None and not 5 <= args.fine_stop <= 11:
         parser.error("Fine stop must be 5 to 11 degrees")
     if args.rolling_co is not None and not .01 <= args.rolling_co <= .08:
         parser.error("Rolling friction must be .01 to .08")
-    if not 71 <= args.rotate_kias <= 75 or not 4 <= args.climb_pitch <= 10:
-        parser.error("Pilot variants require rotation at 71–75 KIAS and a pitch reference of 4–10 degrees")
+    rotate = SPEEDS[args.weight]["rotate"]
+    if args.rotate_kias is not None and not rotate <= args.rotate_kias <= rotate + 4 or not 4 <= args.climb_pitch <= 10:
+        parser.error("Pilot variants require rotation within 4 kt above the cue and a pitch reference of 4–10 degrees")
+    if not 800 <= args.qnh <= 1050:
+        parser.error("Altimeter setting must be 800 to 1050 hPa")
     args.baseline = False
     args.out.mkdir(parents=True, exist_ok=True)
-    log = dict(status="setup_failed", version=args.version, request=request(args.acf), trace=[],
-               settling=[], runup=[], trace_refs=REFS,
+    expected = pressure_altitude(args.qnh)
+    oat = 15 - .00198*expected if args.oat is None else args.oat
+    log = dict(status="setup_failed", version=args.version, request=request(args.acf, oat, args.qnh), trace=[],
+               settling=[], runup=[], trace_refs=REFS, weight_lb=args.weight, qnh_hpa=args.qnh,
+               expected_pa_ft=expected, requested_oat_c=oat,
                script_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
     with (args.out / "takeoff.json").open("x", encoding="utf8") as stream:
         try:

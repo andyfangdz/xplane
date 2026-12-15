@@ -79,3 +79,42 @@ X-Plane's local dataref catalog describes `sim/aircraft2/engine/engine_friction_
 The first entry in `118b/glide` triggered the warning during a pitch transient and was rejected. The revised pilot uses instantaneous geometric vertical speed and a gradual descent entry. The recorder projects the velocity vector onto the horizontal plane and separately checks latitude and longitude displacement. Earlier `118b` scripts integrated the simulator's groundspeed field, which on this build tracked the full velocity magnitude in the descent. The ratios in this table have been recomputed from those original traces with the updated projection. The original logs remain unchanged.
 
 The two temporary friction trials used `--windmill --friction VALUE` and verified restoration to 1.0. The final flight used the installed plugin with no test adjustment. This check at one speed cannot demonstrate a maximum or establish range, restart behavior, drag with the propeller stopped or performance at other loadings.
+
+## Engine drag at flight idle (1.24)
+
+The 0.38 above applies only to a dead engine. An idling one kept X-Plane's 1.0, so it held the propeller back harder than a dead one: 8.22:1 at 100 KIAS against 8.91:1 windmilling on the same build (`SR20FE_SQ2`). A power-off approach is flown at idle, so this is the case that matters.
+
+X-Plane defines 1.0 as a Continental IO-550. The loss at a given engine speed goes with displacement, so at idle the plugin uses **390/552 = 0.707**. This is an estimate from engine size: no idle glide ratio or idle drag figure for this aircraft was found. A steady 100 KIAS descent was flown through six power lever settings at each ratio (`SR20FE_SQ3`, shaft power in kW, negative when the airflow drives the engine):
+
+| Lever | Ratio 1.0 | 0.85 | 0.707 |
+| ---: | ---: | ---: | ---: |
+| 0 | −23.7 | −21.0 | −16.4 |
+| 3% | −21.3 | −17.4 | −12.6 |
+| 6% | −18.8 | −14.3 | −9.3 |
+| 10% | −14.9 | −9.9 | −4.7 |
+| 15% | −9.5 | −4.1 | 1.7 |
+| 25% | 5.8 | 12.8 | 19.6 |
+
+For comparison, the dead engine absorbed 18.9 kW at 2,000 rpm. The ratio returns to 1.0 between 10% and 40% lever, wide enough that opening the throttle always adds power, and comes in between advance ratios of 0.40 and 0.60, so ground idle, taxi and the run-up keep the simulator's own loss. `windmill_loss` publishes the ratio in force. The model is `losses.rs`.
+
+## Glide by flap setting and acceptance (1.24)
+
+`glide.py --kias K --flaps 0|50|100 --window 15|20 [--windmill]` holds the stated speed by pitch with the engine at idle (or windmilling) and scores a stable window of the given length. Reference points: POH Figure 3-1, about 9:1 windmilling at 100 KIAS clean (3,150 lb); the emergency and normal approach speeds 89 KIAS clean, 84 KIAS at 50% and 78 KIAS at full flaps (POH 3 and 4) for the idle points, which have no handbook ratio.
+
+Acceptance (finding 30): the **windmilling glide at 100 KIAS within ±10% of 9:1** (8.1 to 9.9). The idle points are characterisation, checked for consistency: idle must not glide worse than windmilling at the same speed and flaps, and each flap step must lower the ratio (more drag), by roughly what the landing tables' 50 ft to touchdown air distances imply.
+
+Results at 3,150 lb and about 5,200 to 5,400 ft. The first windmilling row and the rows marked "before" are from `SR20FE_SQ2`, the others from `SR20FE_SQ4` after the idle drag correction:
+
+| Card | KIAS | Flaps | Engine | Glide ratio | Sink, fpm | Propeller rpm | Shaft power, kW |
+|---|---|---|---|---|---|---|---|
+| r-air-gl-wm-f0-100 | 99.9 | 0 | windmilling | **8.91** | 1,222 | 2,000 | −18.9 |
+| r-air-gl-idle-f0-100, before | 99.9 | 0 | idle | 8.22 | 1,319 | 2,100 | −23.7 |
+| r-air-gl-idle-f0-89, before | 88.9 | 0 | idle | 8.88 | 1,076 | 1,860 | −14.8 |
+| r-air-gl-idle-f50-84, before | 84.3 | 50% | idle | 8.35 | 1,109 | 1,820 | −13.5 |
+| gl-idle-100 | 99.9 | 0 | idle | **9.00** | 1,209 | 2,250 | −16.3 |
+| gl-idle-89 | 88.9 | 0 | idle | 9.59 | 997 | 1,994 | −9.5 |
+| gl-idle-84-f50 | 84.4 | 50% | idle | 8.99 | 1,033 | 1,952 | −8.5 |
+| gl-idle-78-f100 (`SR20FE_SQ6`) | 78.5 | 100% | idle | 8.21 | 1,042 | 1,821 | −5.9 |
+| gl-wm-100 | 99.8 | 0 | windmilling | **8.91** | 1,221 | 2,000 | −18.9 |
+
+The windmilling glide is 1% under the handbook's 9:1, a pass. Before the idle drag correction the idle point at the same speed failed the consistency rule by 8%: the idling engine absorbed 23.7 kW against 18.9 kW for the dead one. It now absorbs 16.3 kW and glides 1% better than the dead engine. Each flap step lowers the ratio, 9.59 clean, 8.99 at 50% and 8.21 at full flaps, each at its own approach speed. The margin over the dead engine rests on an estimate and no handbook figure checks it.

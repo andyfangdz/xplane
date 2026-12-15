@@ -71,6 +71,7 @@ class Card:
         self.trace = log["trace"] = []
         self.origin = None
         self.live = False
+        self.tank = 1  # the tank that must feed while running; None during a change
         self.warm = getattr(args, "warm_restart", False)
         self.ratio = getattr(args, "idle_ratio", None)
         if self.ratio is not None:
@@ -104,7 +105,7 @@ class Card:
             if self.live:
                 require(s["running"] and s["active"] and s["coupled"] and
                         s["throttle_override"] and s["prop_override"] and s["oil_psi"] >= 25
-                        and not s["starter"] and s["tanks"] == 1, "Lost running conditions")
+                        and not s["starter"] and self.tank in (None, s["tanks"]), "Lost running conditions")
         return s
 
     def wait(self, phase, limit, test, interval=.15):

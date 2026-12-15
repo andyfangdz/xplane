@@ -9,6 +9,58 @@ python tools/sr20g6/takeoff.py --port 8097 --out tmp/sr20g6/takeoff1 --version 1
 python tools/sr20g6/tests/test_takeoff.py
 ```
 
+## 1.24 runway fit
+
+### Why the roll was short
+
+The card flies the handbook short-field technique (POH 5-25 conditions and TC 21-01): 50% flaps, brakes held while full power and the placard mixture are set, rotation from 71 KIAS, lift-off near 75 and 81 KIAS at 50 ft (69 and 75 at 2,600 lb). On 1.23 physics (`SR20FE_GA1/to-base`) it lifted off at 75.6 and crossed at 80.0 KIAS, so the shortfall was not technique: roll 1,567 ft against 1,710 (−8.4%), total 2,387 against 2,566 (−7.0%).
+
+A force balance on that trace (thrust minus mass times acceleration, binned by ground speed) left a residual of 0.069 to 0.074 times the weight all the way to rotation, which is the 0.074 rolling coefficient: the propeller produced 4,240 N static at 202 shaft hp, falling to 2,860 N at 36 m/s. With a paved 0.03 the roll shrank to 1,375 ft (−19.6%, `to-rc30`). The handbook distances therefore imply roughly a fifth less thrust at low speed than X-Plane's propeller gives. The fix (see [airframe](airframe.md#rolling-resistance-propeller-installation-loss-and-brakes-124)) is a 0.03 rolling coefficient plus a plugin propeller installation loss that is gone by the climb speeds.
+
+### Fit
+
+All on KCDW runway 22, 178 ft pressure altitude, 3,150 lb, ISA unless noted; diagnostic variants via `--set sr20g6/field/tune/prop_loss...`.
+
+| Card | Rolling | Loss share, fade J | Lift-off KIAS | Roll ft (error) | Total ft (error) |
+| --- | ---: | --- | ---: | ---: | ---: |
+| GA1 to-base (1.23) | 0.074 | none | 75.6 | 1,567 (−8.4%) | 2,387 (−7.0%) |
+| GA1 to-rc30 | 0.03 | none | 75.6 | 1,375 (−19.6%) | 2,181 (−15.0%) |
+| GA1 b-to-l10 | 0.03 | 0.10, 0.42–0.55 | 75.5 | 1,562 (−8.7%) | 2,423 (−5.6%) |
+| GA1 b-to-base | 0.03 | 0.14, 0.42–0.55 | 74.5 | 1,584 (−7.4%) | 2,533 (−1.3%) |
+| GA1 b-to-l18 | 0.03 | 0.18, 0.42–0.55 | 74.2 | 1,663 (−2.8%) | 2,660 (+3.6%) |
+| GA1 b-to-l20-f30 | 0.03 | 0.20, 0.30–0.46 | 75.6 | 1,641 (−4.0%) | 2,463 (−4.0%) |
+| GA1 b-to-l18-f35 | 0.03 | 0.18, 0.35–0.48 | 75.2 | 1,646 (−3.8%) | 2,493 (−2.9%) |
+
+A late fade (0.42–0.55) also slowed the climb to 50 ft; ending it by J = 0.48 keeps the air segment near the handbook's 856 ft. The chosen 0.21 with 0.35–0.48 was then flown without overrides on a124c (`c-to-base` −2.7% / −0.4%, `c-to-cold` at 0 °C +2.1% / +1.0%) and validated below.
+
+The 2,600 lb card lifted off late (71.8 KIAS against 69) because the scripted pilot's nose lift lags at the forward pilot-only CG; from 1.24 its rotation cue is 61 KIAS, which only moves the pilot, not the aircraft.
+
+### Acceptance
+
+A take-off card passes when both speeds are within 3 kt of the handbook, the run is otherwise valid, the **ground roll is within 5%** and the **total to 50 ft within 7%** of the interpolated handbook value. `takeoff.py` scores this (`LIMITS`); anything flown with `--set`, `--rolling-co` or `--fine-stop` is diagnostic only. Altitude rows of the table are not flown: X-Plane 12.4 ignored both the flight request's altimeter setting and live writes of the regional sea-level pressure (`to-q880-base`, `to-q900-base` stayed at 178 ft pressure altitude), so density is varied with temperature only. `--qnh` is kept but the card refuses to run unless the pressure altitude actually moves.
+
+### Validation (a124d, session SR20FE_SQ1)
+
+Field pressure altitude 178 ft, no wind, flaps 50%, full power, POH technique. Handbook values are interpolated in temperature; the ISA row was in the fit, the others are hold-outs.
+
+| Card | Weight, lb | OAT, °C | Lift-off / 50 ft, KIAS | Roll, ft (handbook) | Total, ft (handbook) | Status |
+|---|---|---|---|---|---|---|
+| air-to-isa | 3,150 | 15 | 74.5 / 80.0 | 1,667 (1,710), −2.6% | 2,557 (2,566), −0.4% | distances pass; card marked for wheel recontact |
+| air-to-isa-r (repeat) | 3,150 | 15 | 74.5 / 80.0 | 1,665, −2.7% | 2,557, −0.4% | as above |
+| air-to-20c | 3,150 | 20 | 74.5 / 80.0 | 1,727 (1,778), −2.9% | 2,638 (2,662), −0.9% | as above |
+| air-to-40c | 3,150 | 40 | 75.4 / 79.5 | 2,019 (2,044), −1.2% | 2,949 (3,034), −2.8% | pass |
+| air-to-2600-isa | 2,600 | 15 | 73.1 / 78.5 | 1,471 (1,038), +41.6% | 2,115 (1,589), +33.1% | invalid: no rotation |
+| air-to-2600-30c | 2,600 | 30 | 73.1 / 78.0 | 1,420 (1,159), +22.5% | 2,094 (1,760), +19.0% | invalid: no rotation |
+| air-to-2600-0c | 2,600 | 0 | — | — | — | setup failed: brakes crept at full power |
+
+At 3,150 lb every roll is within the 5% and every total within the 7% acceptance; the spread of the roll error over 15 to 40 °C is 1.7 points (−1.2 to −2.9%), and the repeat agrees within 2 ft. The "wheel recontact" mark comes from the scripted pilot's slow rotation (the mains touch once more just after lift-off), not from the distances. The 2,600 lb cards do not measure the aircraft: the scripted pilot holds about 0.35 of back stick with neutral trim from 61 KIAS, and the nose does not rise until 73 KIAS at the forward pilot-only centre of gravity, 4 kt beyond the handbook lift-off speed. Fixing the scripted rotation is left out (pilot tuning); the 2,600 lb rows stay unvalidated. The 0 °C, 2,600 lb run-up crept at 0.55 static brake coefficient, so 1.24 holds at 0.75 (see [airframe](airframe.md)); its re-check follows.
+
+Re-check on the merged 1.24 build (`r124b`, static hold 0.75): `r-air-e-to-0c`, 3,150 lb at 0 °C, held the run-up and rolled 1,561 ft (+2.0% against 1,530) with 2,336 ft total (+1.0%), a pass; `r-air-e-to-isa` repeated the ISA result exactly (−2.7%, −0.4%); `r-air-e-to-2600-0c` now held at full power (the 0.55 failure is gone) but still lifted off late with the old pilot (+22.5% roll), so it does not count.
+
+**Acceleration measured without the rotation.** Because the scripted rotation decides where the wheels leave, the cards also report the ground distance at which the indicated airspeed reaches the handbook lift-off speed, against the handbook roll (`ft_at_book_liftoff_kias`, `accel_error_pct` in `takeoff.py`, not scored). On the merged build (`SR20FE_SQ1/SQ2`, `air-p-to-*`): 3,150 lb to 75 KIAS, 1,696 ft against 1,710 (−0.8%); 2,600 lb to 69 KIAS, 1,099 ft against 1,038 at ISA (+5.9%, repeat +5.8%), +6.5% at 0 °C and +4.5% at 30 °C. **Light-weight acceleration is about 4.5 to 6.5% long, at or just past the 5% limit.** The propeller loss is not retuned for it: the full-weight fit would move. The 3,150 lb repeat on the same build (`air-p-to-isa`) passed cleanly at +0.9% roll and −0.4% total.
+
+The 2,600 lb rotation is a scripted-pilot limit (proportional only: 0.145 of back stick plus 0.045 per degree of pitch error, settling at 0.32 to 0.39 with the nose at −1° for 5 s at the forward pilot-only centre of gravity). The light-weight pilot uses 0.35 instead of 0.145 for the fixed share; the 3,150 lb pilot is unchanged. One retry was flown with it; no further pilot tuning. Results (`SR20FE_SQ3`): `air-q-to-2600-30c` lifted off at 67.2 KIAS, roll 1,124 ft against 1,159 (−3.0%) and total 1,862 against 1,760 (+5.7%), a pass, with 69 KIAS reached at 1,223 ft (+5.5%); `air-q-to-2600-isa` roll 1,002 ft against 1,038 (−3.5%) but total 1,717 against 1,589 (+8.1%, over the 7%) with a wheel recontact, 69 KIAS at 1,111 ft (+7.0%). The early, flat lift-off with the stronger pull shortens the roll and lengthens the air segment; the 2,600 lb rows stay at the limit, as the acceleration figures say.
+
 ## Version 113 results
 
 Three fresh KCDW runway 22 starts in `SR20FE_113` used the installed 6.5° fine stop and 0.074 rolling coefficient with no temporary settings. At 177.8 ft pressure altitude and 14.65°C the interpolated POH targets were **1,710 ft ground roll** and **2,566 ft to 50 ft**. The measured runway slope was approximately −0.12%.
@@ -36,7 +88,7 @@ The [Cirrus handbook](https://atlasaviation.com/wp-content/uploads/2025/09/Cirru
 * The 50 ft event interpolates between readings of X-Plane's height above local terrain relative to the parked reading. Both event brackets are retained. Web API batches span multiple frames, so the crossing estimates have timing uncertainty.
 * The measured slope derives from the elevation change over the ground roll. Comparisons use the level-runway reference and reject slopes exceeding 0.2% in magnitude.
 
-The driver rejects speed errors over 3 kt at either event, more than 6 m track deviation or 5° bank, sampling gaps above 0.35 seconds, configuration or engine errors, weight errors above 1 kg and unsuitable weather. The engine checks require full throttle, 2,700 ±75 rpm, no significant wear penalty and flow within 1 US gal/h of the ISA target. Weather tolerances are 0.3 m/s wind and ±2°C from ISA. Both measured distances must be within 10% of the reference. These are engineering tolerances for the simulator.
+The driver rejects speed errors over 3 kt at either event, more than 6 m track deviation or 5° bank, sampling gaps above 0.35 seconds, configuration or engine errors, weight errors above 1 kg and unsuitable weather. The engine checks require full throttle, 2,700 ±75 rpm, no significant wear penalty and flow within 1 US gal/h of the ISA target. Weather tolerances are 0.3 m/s wind and ±2°C from ISA. From 1.24 the ground roll must be within 5% and the total within 7% of the reference (10% before). These are engineering tolerances for the simulator.
 
 Inspect `takeoff.json` for the setup, runup, full trajectory, signed percentage errors and restored inputs. A rejected run is diagnostic only. Review the shutdown log and recovery record and compare independent repeats before reporting performance. The offline tests use synthetic traces and do not measure aircraft behavior.
 
