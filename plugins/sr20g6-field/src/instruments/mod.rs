@@ -2,7 +2,8 @@
 //!
 //! The simulator's installation-error interface is limited to the three
 //! indicated airspeed instruments. The plugin never writes flight-model
-//! speeds, calibrated airspeed, axes or forces.
+//! speeds, calibrated airspeed or axes. Its one force, the propeller
+//! installation loss, is in [`crate::airframe`].
 #[cfg(test)]
 mod tests;
 

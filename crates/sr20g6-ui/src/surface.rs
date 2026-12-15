@@ -97,6 +97,25 @@ impl WindowSurface {
         self.surface.key(key, virtual_key, flags, losing);
     }
 
+    /// Centre of control `id` as drawn in the last frame, in window
+    /// coordinates. Used by the plugin's test pointer.
+    pub fn control(&self, id: u32) -> Option<[f32; 2]> {
+        let centre = self.view.hit_regions.get(&id)?.center();
+        Some([centre.x, centre.y])
+    }
+
+    /// Centre of tab `index` as drawn in the last frame, in window
+    /// coordinates. Used by the plugin's test pointer.
+    pub fn tab(&self, index: usize) -> Option<[f32; 2]> {
+        let centre = self.view.tab_regions.get(index)?.center();
+        Some([centre.x, centre.y])
+    }
+
+    /// How far the body was scrolled down in the last frame, in points.
+    pub fn scrolled(&self) -> f32 {
+        self.view.body_scroll
+    }
+
     /// Release held buttons and the keyboard when the window goes.
     pub fn hide(&mut self) {
         self.view.take_actions();

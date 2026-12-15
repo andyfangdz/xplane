@@ -101,13 +101,18 @@ fn start_lists_values_and_commands() {
     let mut board = Board::default();
     let mut commands = Commands::default();
     assert!(start(&mut rt, &mut board, &mut commands));
-    assert_eq!(board.len(), 31);
+    // 31 Systems values, then the crew alerting system's.
+    assert_eq!(board.len(), 31 + 11 + crate::cas::LINES);
     assert_eq!(board.entries()[0].key, "accessory_connected");
     assert_eq!(board.entries()[30].key, "oil_25_seconds");
     assert_eq!(board.read(&rt, "accessory_connected"), Some(1.0));
     assert_eq!(board.read(&rt, "oil_25_seconds"), Some(-1.0));
-    assert_eq!(commands.entries.len(), 26);
-    for (i, entry) in commands.entries.iter().enumerate() {
+    assert_eq!(commands.entries.len(), 27);
+    assert_eq!(
+        commands.entries[26].action,
+        Action::Study(crate::cas::BUTTON)
+    );
+    for (i, entry) in commands.entries.iter().take(26).enumerate() {
         assert_eq!(entry.action, Action::Study(i));
         assert_eq!(entry.menu, i < 4 || i == 21 || i == 22, "{}", entry.key);
         assert_eq!(entry.key, BUTTONS[i].0);
@@ -141,7 +146,8 @@ fn tabs_show_cold_and_running() {
     assert!(shown.has("No completed landing."));
     let shown = drawn(&mut rt, ALERTS);
     assert!(shown.has("Brake    estimate  nan F"));
-    assert_eq!(shown.tone_of("Data unavailable"), Some(Tone::Amber));
+    // Unpowered: the crew alerting list is empty.
+    assert!(shown.has("No messages"));
     assert!(shown.has("Extra load   M1 0.0 A    M2 0.0 A"));
 
     let (mut rt, _sim) = running();
@@ -423,15 +429,25 @@ fn step_drives_recorder_alerts_and_loads() {
     // Alerts follow the parking brake and the CO test.
     sim.set_float("sim/flightmodel/controls/parkbrake", 0, 1.0);
     rt.study.co_test = 1.0;
+    // The pilot display is on, so the crew alerting system shows them.
+    rt.electrics.ready = 1.0;
+    rt.electrics.model.fed[sr20g6_core::elec::Breaker::PfdA.index()] = true;
     step(&mut rt, 0.2);
     assert!(rt.study.online);
     assert_eq!(rt.study.alerts.park, 2.0);
     assert_eq!(rt.study.alerts.co, 3.0);
+    // The window lists the crew alerting system's messages, warnings first.
     let shown = drawn(&mut rt, ALERTS);
-    assert_eq!(tables(&shown)[0][2][2], text("PARK BRAKE", Tone::Amber));
-    assert_eq!(tables(&shown)[0][2][3], text("CAUTION", Tone::Amber));
-    assert_eq!(tables(&shown)[0][3][2], text("CO LVL HIGH", Tone::Red));
-    assert_eq!(tables(&shown)[0][3][3], text("WARNING", Tone::Red));
+    let rows = &tables(&shown)[0];
+    let row = |name: &str| {
+        rows.iter()
+            .position(|r| r[0].text == name)
+            .unwrap_or_else(|| panic!("{name} in {rows:?}"))
+    };
+    assert_eq!(rows[row("PARK BRAKE")][1], text("CAUTION", Tone::Amber));
+    assert_eq!(rows[row("CO LVL HIGH")][1], text("WARNING", Tone::Red));
+    assert_eq!(rows[row("CO LVL HIGH")][0], text("CO LVL HIGH", Tone::Red));
+    assert!(row("CO LVL HIGH") < row("PARK BRAKE"));
     assert_eq!(
         shown.control(23).unwrap().name[0],
         text("CO    TEST   60 ppm", Tone::Amber)

@@ -22,6 +22,7 @@ fn start_sample(
         oil_f,
         fuel_psi,
         gph,
+        held: None,
     }
 }
 
@@ -136,4 +137,22 @@ fn warm_shutdown() {
         w.step(false, false, true, 118.0, 0.0, 23.0, 0.0, 0.0, 1.0);
     }
     assert!(w.step(false, true, true, 118.0, 0.0, 23.0, 0.0, 0.0, 0.02) == 0.0);
+}
+
+#[test]
+fn a_held_start_hands_its_charge_to_the_next_crank() {
+    let mut t = EngineTransients {
+        prime_s: 12.0,
+        ..Default::default()
+    };
+    t.advance(&start_sample(true, false, 0.0, 0.1, 60.0, 0.0, 0.0), 0.02);
+    let mut firing = start_sample(true, true, 1.0, 0.1, 60.0, 23.0, 0.2);
+    firing.held = Some(11.8);
+    t.advance(&firing, 0.02);
+    assert!(t.prime_s == 11.8 && t.start_roughness == 0.0 && t.pending);
+    // Stopped: it dries slowly, and goes once the engine really runs.
+    t.advance(&start_sample(false, false, 0.0, 0.1, 60.0, 0.0, 0.0), 0.02);
+    assert!(t.prime_s > 11.7);
+    t.advance(&start_sample(true, true, 1.0, 0.1, 60.0, 23.0, 2.0), 0.02);
+    assert_eq!(t.prime_s, 0.0);
 }

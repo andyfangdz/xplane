@@ -96,6 +96,9 @@ pub struct StartSample {
     pub fuel_psi: f64,
     /// Fuel flow in gallons per hour.
     pub gph: f64,
+    /// The charge left in the intake while the engine only fires weakly
+    /// ([`crate::start::StartGate::held`]).
+    pub held: Option<f64>,
 }
 
 /// A local film proxy uses delivered fuel during priming. X-Plane retains
@@ -123,7 +126,8 @@ impl EngineTransients {
     pub fn advance(&mut self, s: &StartSample, dt: f64) {
         if !(dt > 0.0
             && dt <= 1.0
-            && (s.mixture + s.lever + s.oil_f + s.fuel_psi + s.gph).is_finite())
+            && (s.mixture + s.lever + s.oil_f + s.fuel_psi + s.gph + s.held.unwrap_or(0.0))
+                .is_finite())
         {
             return;
         }
@@ -145,7 +149,12 @@ impl EngineTransients {
             }
             self.cooldown_s = max(0.0, self.cooldown_s - dt);
         }
-        if !s.running {
+        if let Some(charge) = s.held {
+            // Weak firing burns little: the next crank meets what is left.
+            self.prime_s = clamp(charge, 0.0, 15.0);
+            self.start_roughness = 0.0;
+            self.pending = true;
+        } else if !s.running {
             self.start_roughness = 0.0;
             if s.cranking {
                 self.pending = true;

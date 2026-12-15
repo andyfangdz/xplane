@@ -100,6 +100,17 @@ fn assert_inside(scene: &Scene) {
                     point([l, *y - f32::from(size.baseline())]);
                 }
             }
+            Shape::Spaced {
+                x,
+                y,
+                size,
+                pitch,
+                text,
+            } => {
+                assert!(!text.is_empty() && text.len() < 80);
+                point([*x, *y - f32::from(size.baseline())]);
+                point([x + pitch * text.chars().count() as f32, *y]);
+            }
             Shape::Column { x, positions, .. } => {
                 point([*x, positions[0]]);
                 point([*x, positions[1]]);
@@ -452,8 +463,10 @@ fn compact_and_reversion_strips_draw_without_the_dial_page() {
     let pfd = render(&mut rt, true, View::BackupStrip).unwrap();
     let mfd = render(&mut rt, false, View::BackupStrip).unwrap();
     assert_eq!((rt.eis.pfd_draws, rt.eis.backup_draws), (1.0, 1.0));
-    assert_eq!(pfd, mfd);
-    assert_eq!(pfd, next);
+    // The crew alerting window and softkey are a separate layer (cas.rs).
+    let page = |c: &super::Composition| (c.shown, c.scene.clone(), c.dials);
+    assert_eq!(page(&pfd), page(&mfd));
+    assert_eq!(page(&pfd), page(&next));
 }
 
 #[test]

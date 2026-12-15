@@ -168,5 +168,70 @@ impl Recorder {
     }
 }
 
+/// Brake friction coefficient by ground speed.
+///
+/// X-Plane models a braked wheel as a friction coefficient alone. One value
+/// cannot both hold the full-power run-up the maintenance manual and the
+/// short-field take-off call for and give the handbook's landing ground roll
+/// with maximum braking: the run-up needs about 0.35 to 0.4, the landing roll
+/// about a quarter. Disc brakes hold more torque static than sliding, and
+/// the handbook rolls come from flight-test technique rather than wheel-lock
+/// braking, so the coefficient is high at a standstill and fades to the
+/// fitted rolling value above walking pace.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Authority {
+    /// Coefficient at a standstill.
+    pub hold: f64,
+    /// Coefficient while rolling.
+    pub rolling: f64,
+    /// Ground speed where the fade starts, m/s.
+    pub fade_from_mps: f64,
+    /// Ground speed where the rolling value is reached, m/s.
+    pub fade_to_mps: f64,
+}
+
+impl Default for Authority {
+    fn default() -> Self {
+        Self {
+            hold: 0.75,
+            rolling: 0.26,
+            fade_from_mps: 0.5,
+            fade_to_mps: 3.0,
+        }
+    }
+}
+
+impl Authority {
+    /// Whether the parameters can be used.
+    pub fn valid(&self) -> bool {
+        self.hold > 0.0
+            && self.hold <= 1.5
+            && self.rolling > 0.0
+            && self.rolling <= self.hold
+            && self.fade_from_mps >= 0.0
+            && self.fade_to_mps > self.fade_from_mps
+            && self.fade_to_mps <= 20.0
+    }
+
+    /// Coefficient at ground speed `speed_mps`, or NaN when the parameters
+    /// or the speed are unusable.
+    pub fn coefficient(&self, speed_mps: f64) -> f64 {
+        if !self.valid() || !speed_mps.is_finite() {
+            return f64::NAN;
+        }
+        let v = if speed_mps < 0.0 {
+            -speed_mps
+        } else {
+            speed_mps
+        };
+        let u = clamp(
+            (v - self.fade_from_mps) / (self.fade_to_mps - self.fade_from_mps),
+            0.0,
+            1.0,
+        );
+        self.hold + (self.rolling - self.hold) * u * u * (3.0 - 2.0 * u)
+    }
+}
+
 #[cfg(test)]
 mod tests;

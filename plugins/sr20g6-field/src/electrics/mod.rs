@@ -11,11 +11,12 @@ use crate::{
     flight::{LB_PER_KG, num},
     runtime::Runtime,
     sim::{Handle, Ref, Sim},
+    standby,
 };
 use sr20g6_core::{
     eis::limits::{self, Band, Bus, Source, Timers},
     elec::{BREAKERS, Breaker, Fuse, Inputs, Model, NODE_KEY, Node, group_of},
-    num::{clamp, max, min},
+    num::{clamp, max},
 };
 
 /// Number of training faults inside the network.
@@ -145,7 +146,7 @@ impl Slave {
 }
 
 /// A simulator consumer and the breakers that feed it. With two breakers the
-/// unit runs from either.
+/// unit runs from either, unless `all` says it needs every one of them.
 #[derive(Clone, Copy, Debug)]
 pub struct Consumer {
     /// The consumer's failure dataref.
@@ -154,6 +155,9 @@ pub struct Consumer {
     pub a: Breaker,
     /// The second feed, if it has one.
     pub b: Option<Breaker>,
+    /// Further breakers the unit needs as well as `a` and `b`: a system made
+    /// of parts on separate circuits, such as the air conditioning.
+    pub also: &'static [Breaker],
 }
 
 const fn consumer(path: &'static str, a: Breaker, b: Option<Breaker>) -> Consumer {
@@ -161,11 +165,42 @@ const fn consumer(path: &'static str, a: Breaker, b: Option<Breaker>) -> Consume
         fault: Slave::new(path),
         a,
         b,
+        also: &[],
     }
 }
 
+/// A consumer that needs `a` and every breaker in `also`.
+const fn system(path: &'static str, a: Breaker, also: &'static [Breaker]) -> Consumer {
+    Consumer {
+        fault: Slave::new(path),
+        a,
+        b: None,
+        also,
+    }
+}
+
+impl Consumer {
+    /// Every breaker involved, `a` first.
+    pub fn breakers(&self) -> impl Iterator<Item = Breaker> + '_ {
+        std::iter::once(self.a)
+            .chain(self.b)
+            .chain(self.also.iter().copied())
+    }
+
+    /// Whether the unit has the power it needs.
+    pub fn powered(&self, fed: &[bool; Breaker::COUNT]) -> bool {
+        (fed[self.a.index()] || self.b.is_some_and(|b| fed[b.index()]))
+            && self.also.iter().all(|cb| fed[cb.index()])
+    }
+}
+
+/// The air conditioning: condenser and compressor (A/C BUS 1 and 2), the
+/// blower it blows through (CABIN FAN) and the environmental control panel
+/// that commands it (CABIN AIR CONTROL). POH 7-59 and 7-60.
+const AIR_CONDITIONING: &[Breaker] = &[Breaker::AcCompr, Breaker::CabinFan, Breaker::CabinAir];
+
 /// Number of simulator consumers that follow their breakers.
-pub const CONSUMER_COUNT: usize = 21;
+pub const CONSUMER_COUNT: usize = 26;
 
 /// A component failure that is not a breaker. These keep their old commands.
 #[derive(Clone, Copy, Debug)]
@@ -194,6 +229,52 @@ const fn part(label: &'static str, key: &'static str, path: &'static str) -> Par
 
 /// Number of components that are not breakers.
 pub const PART_COUNT: usize = 2;
+
+/// Equipment with no simulator failure behind it, published as
+/// `<key>_powered` so cards, the alert logic and the windows can show it.
+/// See electrics.md for what each one is and why X-Plane cannot show it.
+pub const EQUIPMENT: [(&str, Breaker); 11] = [
+    ("conv_lights", Breaker::ConvLights),
+    ("cabin_fan", Breaker::CabinFan),
+    ("mfd_fan", Breaker::Fan1),
+    ("pfd_fan", Breaker::Fan2),
+    ("evs", Breaker::Evs),
+    ("usb", Breaker::Usb),
+    ("ice_light", Breaker::Ice),
+    ("keypads", Breaker::Keypads),
+    ("audio", Breaker::Audio),
+    ("datalink", Breaker::Datalink),
+    ("traffic", Breaker::Traffic),
+];
+
+/// Breakers whose consequence stays inside the plugin, with the reason the
+/// simulator cannot show it. Every other breaker drives a simulator item.
+pub const INERT: [(Breaker, &str); 6] = [
+    (
+        Breaker::ConvLights,
+        "dome and footwell lights are generic light switches with no failure flag",
+    ),
+    (
+        Breaker::Evs,
+        "no EVS camera is fitted to this aircraft or modelled by the simulator",
+    ),
+    (
+        Breaker::Usb,
+        "the outlet's 36 W accessory load drops out; nothing in the simulator uses it",
+    ),
+    (
+        Breaker::Ice,
+        "the converted cockpit has no ice inspection light switch",
+    ),
+    (
+        Breaker::Datalink,
+        "the simulator's datalink weather has no failure flag",
+    ),
+    (
+        Breaker::Traffic,
+        "the simulator's traffic display has no failure flag",
+    ),
+];
 
 /// Electrical state the rest of the plugin reads.
 #[derive(Clone, Debug)]
@@ -264,8 +345,14 @@ pub struct State {
     pub interruptions: f64,
     /// Whether each air-data and attitude unit is fed.
     pub adahrs_fed: [f64; 2],
-    /// Minutes left in the standby instrument's own battery.
+    /// Minutes left in the standby instrument's own battery. Kept for
+    /// existing readers; the standby module owns the battery.
     pub standby_min: f64,
+    /// 1 where each [`EQUIPMENT`] item has power.
+    pub equipment: [f64; EQUIPMENT.len()],
+    /// PFD and MFD cooling fan failed: the display is powered and its fan
+    /// is not (POH 3A-15, AVIONICS FAN 2 cools the PFD, FAN 1 the MFD).
+    pub fan_fail: [f64; 2],
     /// Breaker state: 1 pulled, 2 tripped.
     pub open: [f64; Breaker::COUNT],
     /// 1 where the simulator refused to follow a breaker.
@@ -293,9 +380,6 @@ pub struct State {
     pub start_fault: Slave,
     /// Landing light failure.
     pub lamp_fault: Slave,
-    /// The standby module's attitude, altitude and airspeed failures. It
-    /// runs on its own battery once both feeds are gone.
-    pub standby_fault: [Slave; 3],
     /// Component failures that are not breakers.
     pub parts: [Part; PART_COUNT],
     /// The cabin fan speed, looked up on first use.
@@ -399,6 +483,8 @@ impl Default for State {
             interruptions: 0.0,
             adahrs_fed: [0.0; 2],
             standby_min: 60.0,
+            equipment: [0.0; EQUIPMENT.len()],
+            fan_fail: [0.0; 2],
             open: [0.0; Breaker::COUNT],
             blocked: [0.0; Breaker::COUNT],
             shorted: [0.0; Breaker::COUNT],
@@ -437,6 +523,19 @@ impl Default for State {
                 ),
                 consumer("sim/operation/failures/rel_g_pfd", PfdA, Some(PfdB)),
                 consumer("sim/operation/failures/rel_g_mfd", MfdA, Some(MfdB)),
+                // POH 7-56 and 7-57: instrument and panel flood lighting.
+                // Without it the displays fall back to their photocells
+                // (POH 3A-16), which the simulator's flags leave alone.
+                consumer("sim/operation/failures/rel_lites_ins", CabinLights, None),
+                consumer("sim/operation/failures/rel_clights", CabinLights, None),
+                system("sim/operation/failures/rel_HVAC", AcCond, AIR_CONDITIONING),
+                // POH 7-73: the FMS keyboard and the autopilot mode
+                // controller. Without the controller the autopilot cannot be
+                // engaged or moded.
+                consumer("sim/operation/failures/rel_otto", Keypads, None),
+                // POH 7-76 and 3A-23: the audio panel holds the marker beacon receiver.
+                // Its fail-safe path keeps COM 1 on the pilot's headset.
+                consumer("sim/operation/failures/rel_marker", Audio, None),
             ],
             bus_fault: [
                 Slave::new("sim/operation/failures/rel_esys"),
@@ -453,11 +552,6 @@ impl Default for State {
             ],
             start_fault: Slave::new("sim/operation/failures/rel_startr0"),
             lamp_fault: Slave::new("sim/operation/failures/rel_lites_land"),
-            standby_fault: [
-                Slave::new("sim/operation/failures/rel_ss_ahz"),
-                Slave::new("sim/operation/failures/rel_ss_alt"),
-                Slave::new("sim/operation/failures/rel_ss_asi"),
-            ],
             parts: [
                 part(
                     "MECH FUEL PUMP",
@@ -517,9 +611,6 @@ impl State {
             each(s);
         }
         for s in &mut self.bat_fault {
-            each(s);
-        }
-        for s in &mut self.standby_fault {
             each(s);
         }
         each(&mut self.start_fault);
@@ -694,6 +785,7 @@ pub fn clear(rt: &mut Runtime) {
         s.held = false;
     });
     forget(rt);
+    standby::clear(rt, same);
     let e = &mut rt.electrics;
     e.ready = 0.0;
     e.source_mask = 0.0;
@@ -747,6 +839,7 @@ pub fn release(rt: &mut Runtime) {
         && engine::matches(rt)
     {
         rt.electrics.each_slave(|s| s.drop(sim, true));
+        standby::release(rt, true);
         if rt.electrics.ready != 0.0 && rt.refs.paused.integer(sim) == 0 {
             rt.electrics.interruptions += 1.0;
         }
@@ -780,6 +873,8 @@ pub fn reset(rt: &mut Runtime) {
     let e = &mut rt.electrics;
     e.model.repair();
     e.fault = [0.0; FAULT_COUNT];
+    rt.standby.model.failed = false;
+    let e = &mut rt.electrics;
     for p in &mut e.parts {
         p.open = 0.0;
         p.blocked = 0.0;
@@ -1042,15 +1137,12 @@ fn follow(
     };
     e.blocked = [0.0; Breaker::COUNT];
     for c in &mut e.consumers {
-        let powered = e.model.fed[c.a.index()] || c.b.is_some_and(|b| e.model.fed[b.index()]);
-        c.fault.drive(
-            sim,
-            !powered && (reachable(c.a) || c.b.is_some_and(reachable)),
-        );
+        let powered = c.powered(&e.model.fed);
+        let want = !powered && c.breakers().any(reachable);
+        c.fault.drive(sim, want);
         if c.fault.held {
-            e.blocked[c.a.index()] = 1.0;
-            if let Some(b) = c.b {
-                e.blocked[b.index()] = 1.0;
+            for cb in c.breakers() {
+                e.blocked[cb.index()] = 1.0;
             }
         }
     }
@@ -1069,17 +1161,14 @@ fn follow(
     if e.lamp_fault.held {
         e.blocked[Breaker::Landing.index()] = 1.0;
     }
-    // Sixty minutes is the maker's stated minimum for the standby battery.
-    // The POH gives no figure. The recharge rate is an assumption.
-    e.standby_min = if e.model.standby {
-        min(60.0, e.standby_min + dt / 60.0 * 0.5)
-    } else {
-        max(0.0, e.standby_min - dt / 60.0)
-    };
-    let standby_out = !e.model.standby && e.standby_min <= 0.0;
-    for s in &mut e.standby_fault {
-        s.drive(sim, standby_out);
+    let fed = &e.model.fed;
+    for (i, (_, cb)) in EQUIPMENT.iter().enumerate() {
+        e.equipment[i] = num(fed[cb.index()]);
     }
+    e.fan_fail = [
+        num(e.model.pfd && !fed[Breaker::Fan2.index()]),
+        num(e.model.mfd && !fed[Breaker::Fan1.index()]),
+    ];
     for p in &mut e.parts {
         p.fault.drive(sim, p.open != 0.0);
         p.blocked = num(p.fault.held);
@@ -1304,6 +1393,7 @@ pub fn step(rt: &mut Runtime, dt: f64) {
         f64::NAN
     };
     fuel_alerts(rt, left, right, remaining);
+    standby::step(rt, dt);
 }
 
 /// Carry out one of the electrical commands at the moment it is pressed.
@@ -1324,7 +1414,7 @@ pub fn handle(rt: &mut Runtime, action: Action) {
                 *fault = if *fault != 0.0 { 0.0 } else { 1.0 };
             }
         }
-        Action::Panel(_) | Action::Study(_) | Action::BreakerPanel => {}
+        Action::Panel(_) | Action::Study(_) | Action::BreakerPanel | Action::Standby(_) => {}
     }
 }
 
@@ -1465,13 +1555,22 @@ pub fn start(rt: &mut Runtime, board: &mut Board, commands: &mut Commands) {
     for (key, read) in values {
         board.value(key, read);
     }
+    for (i, (key, _)) in EQUIPMENT.iter().enumerate() {
+        board.value(&format!("{key}_powered"), move |rt| {
+            rt.electrics.equipment[i]
+        });
+    }
+    board.value("pfd_fan_fail", |rt| rt.electrics.fan_fail[0]);
+    board.value("mfd_fan_fail", |rt| rt.electrics.fan_fail[1]);
     rt.electrics.bound = true;
+    standby::start(rt, board, commands);
 }
 
 /// Plugin stop.
 pub fn stop(rt: &mut Runtime) {
     clear(rt);
     rt.electrics.bound = false;
+    rt.standby.bound = false;
 }
 
 #[cfg(test)]

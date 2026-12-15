@@ -112,12 +112,17 @@ fn main() {
     assert!(layout(0, 0, "NAV - DEFAULT NAV", false, true) == View::Power);
     assert!(layout(0, 0, "", false, true) == View::Power);
     assert!(layout(0, -1, "", false, true) == View::Stock);
+    // The pilot display keeps its own parts beside any of its windows.
+    for window in 1..=12 {
+        assert!(layout(0, window, "", false, true) == View::Power);
+        assert!(layout(0, window, "", true, true) == View::BackupStrip);
+    }
     for pilot in [false, true] {
         assert!(layout(0, 0, "NAV - DEFAULT NAV", true, pilot) == View::BackupStrip);
         assert!(layout(3, 0, "ENGINE", true, pilot) == View::BackupStrip);
-        assert!(layout(0, 1, "", true, pilot) == View::Stock);
         assert!(layout(0, -2, "", true, pilot) == View::Stock);
     }
+    assert!(layout(0, 1, "", true, false) == View::Stock);
     assert!(powered(24.0, 0, 0) && !powered(0.0, 0, 0));
     assert!(!powered(28.0, 6, 0) && !powered(28.0, 0, 6) && !powered(f64::NAN, 0, 0));
     assert!(fuel_ink(1.0) == WHITE && fuel_ink(2.0) == YELLOW && fuel_ink(3.0) == RED);
@@ -191,52 +196,65 @@ fn main() {
             && fraction(14.0, 0.0, 28.0) == 0.5f32
             && fraction(29.0, 0.0, 28.0) == 1.0
     );
+}
+
+#[test]
+fn lean_assist_waits_for_a_settled_peak() {
     let mut trace = Assist::default();
     let mut temperatures = [1400.0, 1410.0, 1405.0, 1395.0];
     trace.arm(&temperatures, 0.83, 11.0);
+    // No leaning yet: a dip re-arms rather than marks.
     temperatures[0] -= 10.0;
-    trace.sample(&temperatures, 0.83, 10.5);
-    assert!(trace.count == 0);
+    trace.sample(&temperatures, 0.83, 10.5, 0.5);
+    assert!(trace.count == 0 && trace.high[0] == 1390.0);
+    // A one-sample dip while leaning is noise: nothing is marked.
     temperatures[0] += 16.0;
-    trace.sample(&temperatures, 0.81, 10.4);
-    temperatures[0] -= 4.0;
-    trace.sample(&temperatures, 0.80, 10.3);
-    assert!(trace.count == 0);
-    temperatures[0] -= 2.0;
-    trace.sample(&temperatures, 0.79, 10.25);
+    trace.sample(&temperatures, 0.81, 10.4, 0.5);
+    temperatures[0] -= 6.0;
+    trace.sample(&temperatures, 0.80, 10.3, 0.5);
+    temperatures[0] += 6.0;
+    trace.sample(&temperatures, 0.80, 10.3, 0.5);
+    assert!(trace.count == 0 && trace.below_s[0] == 0.0);
+    // Cylinder 1 falls six degrees and stays there: two seconds to confirm.
+    temperatures[0] -= 6.0;
+    for _ in 0..3 {
+        trace.sample(&temperatures, 0.79, 10.25, 0.5);
+        assert!(trace.count == 0);
+    }
+    trace.sample(&temperatures, 0.79, 10.25, 0.5);
     assert!(trace.count == 1 && trace.high[0] == 1406.0 && trace.first == 0 && trace.last == -1);
-    temperatures[1] -= 8.0;
-    temperatures[3] -= 10.0;
-    trace.sample(&temperatures, 0.78, 10.0);
-    assert!(trace.count == 3 && trace.last == -1);
+    // Cylinders 4 then 2 peak; both confirm in one sample and are ordered.
+    temperatures[3] += 3.0;
+    trace.sample(&temperatures, 0.78, 10.1, 0.5);
+    temperatures[1] += 3.0;
+    trace.sample(&temperatures, 0.78, 10.1, 0.5);
+    temperatures[1] -= 9.0;
+    temperatures[3] -= 9.0;
+    for _ in 0..4 {
+        trace.sample(&temperatures, 0.77, 10.0, 0.5);
+    }
+    assert!(trace.count == 3 && trace.first == 0 && trace.last == -1);
+    // Cylinder 3 peaked when armed and is last to confirm, but cylinder 2
+    // peaked latest: it is the last to peak.
     temperatures[2] -= 7.0;
-    trace.sample(&temperatures, 0.77, 9.9);
-    assert!(trace.count == 4 && trace.first == 0 && trace.last == 2);
-    trace.arm(&temperatures, 0.77, 9.9);
-    assert!(trace.count == 0 && trace.first == -1 && trace.last == -1);
+    for _ in 0..4 {
+        trace.sample(&temperatures, 0.76, 9.9, 0.5);
+    }
+    assert!(trace.count == 4 && trace.first == 0 && trace.last == 1);
+    // Peaks at the same moment cannot be ordered.
+    trace.arm(&temperatures, 0.76, 9.9);
     for t in &mut temperatures {
         *t -= 8.0;
     }
-    trace.sample(&temperatures, 0.75, 9.6);
+    for _ in 0..4 {
+        trace.sample(&temperatures, 0.74, 9.6, 0.5);
+    }
     assert!(trace.count == 4 && trace.first == -1 && trace.last == -1);
     for (i, t) in temperatures.iter().enumerate() {
         assert!(trace.found[i] && trace.high[i] == t + 8.0);
     }
-    trace.arm(&temperatures, 0.75, 9.6);
-    temperatures[1] -= 7.0;
-    temperatures[3] -= 7.0;
-    trace.sample(&temperatures, 0.73, 9.3);
-    temperatures[0] -= 7.0;
-    trace.sample(&temperatures, 0.71, 9.1);
-    temperatures[2] -= 7.0;
-    trace.sample(&temperatures, 0.69, 8.9);
-    assert!(trace.count == 4 && trace.first == -1 && trace.last == 2);
-    trace.arm(&temperatures, 0.69, 8.9);
-    temperatures[2] -= 7.0;
-    trace.sample(&temperatures, 0.67, 8.7);
-    for t in &mut temperatures {
-        *t -= 8.0;
-    }
-    trace.sample(&temperatures, 0.65, 8.5);
-    assert!(trace.count == 4 && trace.first == 2 && trace.last == -1);
+    // A rejected step changes nothing.
+    let before = trace;
+    trace.sample(&temperatures, 0.5, 5.0, 1.5);
+    assert_eq!(trace, before);
 }

@@ -409,6 +409,42 @@ pub fn report_fuel(rt: &mut Runtime) {
     e.fuel_endurance_hr = value(e.stats.hours);
 }
 
+/// Start the totalizer from the fuel on board.
+///
+/// The simulator sets it at load to the aircraft file's default fill (half
+/// of 56 gal), not to the fuel actually loaded, so a flight with full tanks
+/// started at 28 gal. The Garmin system counts fuel used from the last time
+/// the pilot set it (Cirrus Perspective pilot's guide, fuel calculations);
+/// a flight that loads with fuel in the tanks stands for an aircraft whose
+/// pilot set it at fuelling. Until the engine first runs or the pilot enters
+/// a figure, the starting value follows the tanks, so a fuel load made after
+/// the flight loads is picked up too. The power-up prompt still asks.
+pub fn sync_totalizer(rt: &mut Runtime) {
+    if rt.engine.models.totalizer_set {
+        return;
+    }
+    if rt.flight.running != 0.0 {
+        rt.engine.models.totalizer_set = true;
+        return;
+    }
+    let sim = rt.sim.clone();
+    let sim = &*sim;
+    let tanks = rt.flight.fuel_gal[0] + rt.flight.fuel_gal[1];
+    let e = &rt.eis;
+    if !(tanks > 0.0 && tanks <= 56.5) || e.bad_flow || e.bad_gea || !e.init_kg.writable(sim) {
+        return;
+    }
+    if e.used_kg.scalar(sim).abs() > 0.001 || e.engine_kg.first(sim).abs() > 0.001 {
+        // Already counting: the value belongs to whoever set it.
+        rt.engine.models.totalizer_set = true;
+        return;
+    }
+    let target = (tanks * 6.0 / LB_PER_KG) as f32;
+    if (e.init_kg.scalar(sim) - target).abs() > 0.01 {
+        sim.set_f(e.init_kg.handle, target);
+    }
+}
+
 /// Read the fuel totalizer into the fuel statistics.
 pub fn read_totalizer(rt: &mut Runtime) {
     let sim = rt.sim.clone();
@@ -479,7 +515,14 @@ pub fn sample_page(rt: &mut Runtime, dt: f64) {
     let secondary = m2 && rt.electrics.adahrs_fed[1] != 0.0 && e.adc2.integer(sim) != 6;
     e.bad_adc = !primary && !secondary;
     e.bad_oat = !(primary && e.oat1.integer(sim) != 6) && !(secondary && e.oat2.integer(sim) != 6);
-    e.oil_psi = f64::from(e.pressure.first(sim)) * rt.flight.effects.oil_supply;
+    // The gauge follows the oil model: pressure builds after a start and
+    // decays after a pump failure (engine/models.rs).
+    let m = &rt.engine.models;
+    e.oil_psi = if rt.refs.pump_fault.integer(sim) == 6 && m.oil_base_psi > 0.0 {
+        m.oil_psi
+    } else {
+        f64::from(e.pressure.first(sim)) * m.oil_factor
+    };
     update_route(rt, dt);
     let e = &mut rt.eis;
     for i in 0..3 {
@@ -490,6 +533,7 @@ pub fn sample_page(rt: &mut Runtime, dt: f64) {
             f64::NAN
         };
     }
+    sync_totalizer(rt);
     read_totalizer(rt);
     let e = &mut rt.eis;
     e.flash_seconds = (e.flash_seconds + dt) % 1.0;
@@ -522,7 +566,7 @@ pub fn sample_page(rt: &mut Runtime, dt: f64) {
     if f.running == 0.0 || e.bad_gea || e.bad_egt || e.bad_flow {
         e.assist = Assist::default();
     } else if e.assist.on {
-        e.assist.sample(&f.egt_f, f.mixture, f.gph);
+        e.assist.sample(&f.egt_f, f.mixture, f.gph, dt);
     }
     if e.startup.advance(f64::from(e.flight_seconds.scalar(sim))) {
         check_startup(rt);
@@ -640,6 +684,8 @@ pub fn commit_fuel(rt: &mut Runtime) -> bool {
         sim.set_f(e.used_kg.handle, used);
         sim.set_f(e.init_kg.handle, initial);
     }
+    // The pilot's figure stands from now on.
+    rt.engine.models.totalizer_set |= ok;
     read_totalizer(rt);
     ok
 }

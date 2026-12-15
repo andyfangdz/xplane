@@ -4,8 +4,10 @@
 //! through [`sim::Sim`], so it runs in tests without X-Plane. The models it
 //! steps are in the `sr20g6-core` crate.
 
+pub mod airframe;
 pub mod board;
 pub mod breaker_panel;
+pub mod cas;
 pub mod commands;
 pub mod eis;
 pub mod electrics;
@@ -16,6 +18,7 @@ pub mod panel;
 mod plugin;
 pub mod runtime;
 pub mod sim;
+pub mod standby;
 pub mod study;
 
 xplane_plugin::export_plugin! {

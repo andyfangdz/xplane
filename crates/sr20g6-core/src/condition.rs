@@ -116,8 +116,13 @@ pub struct EngineSample {
     pub running: bool,
     /// Engine pressure, independent of gauge failure.
     pub oil_psi: f64,
-    /// Oil pump failure active.
+    /// Oil pump failure active: no delivery at all, at once. The plugin
+    /// passes the decaying [`delivery`](Self::delivery) instead.
     pub oil_pump_failed: bool,
+    /// Fraction of normal pump delivery, from [`crate::oil::OilSystem`].
+    pub delivery: f64,
+    /// Oil leaking overboard while the engine runs, qt per hour.
+    pub leak_qt_h: f64,
     /// Running on a single magneto.
     pub single_mag: bool,
 }
@@ -141,6 +146,8 @@ impl EngineSample {
             running,
             oil_psi: 75.0,
             oil_pump_failed: false,
+            delivery: 1.0,
+            leak_qt_h: 0.0,
             single_mag: false,
         }
     }
@@ -200,7 +207,7 @@ pub fn step(c: &mut Condition, s: &EngineSample, dt_s: f64) -> Effects {
         out.oil_supply = if s.oil_pump_failed {
             0.0
         } else {
-            pickup * pickup
+            pickup * pickup * clamp(s.delivery, 0.0, 1.0)
         };
     };
     update_status(c, &mut out);
@@ -236,7 +243,12 @@ pub fn step(c: &mut Condition, s: &EngineSample, dt_s: f64) -> Effects {
     let elapsed_h = dt_s / 3600.0;
     c.hours += elapsed_h;
     c.inspection_hours += elapsed_h;
-    let consumed = (0.020 + 0.060 * power) * elapsed_h;
+    let leak = if s.leak_qt_h.is_finite() {
+        clamp(s.leak_qt_h, 0.0, 120.0)
+    } else {
+        0.0
+    };
+    let consumed = (0.020 + 0.060 * power + leak) * elapsed_h;
     // Midpoint quantity keeps the wear integral consistent across frame rates.
     let shortage = unit(6.0 - c.oil_qt + 0.5 * consumed);
     c.oil_qt = clamp(c.oil_qt - consumed, 0.0, 7.0);
@@ -277,10 +289,11 @@ pub fn step(c: &mut Condition, s: &EngineSample, dt_s: f64) -> Effects {
     // the baseline change from two live plugs per cylinder to one.
     let start = if s.single_mag { 0.2 } else { 0.4 };
     out.roughness = unit((c.fouling - start) / (1.0 - start)) * (1.0 - 0.5 * power);
+    // Starvation no longer takes power at once: the oil system turns it
+    // into damage, roughness, power loss and seizure over minutes.
     out.power_loss = (if s.single_mag { 0.14 } else { 0.05 }) * out.roughness
         + 0.03 * unit((c.wear - 0.1) / 0.9)
         + 0.22 * unit((c.wear - 0.7) / 0.3);
-    out.power_loss = max(out.power_loss, 0.96 * out.starvation);
     out
 }
 

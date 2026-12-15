@@ -12,8 +12,8 @@ use sr20g6_core::{
 };
 use std::path::PathBuf;
 
-/// Plugin version, as the `version` dataref reports it: 123 is 1.23.
-pub const VERSION: u32 = 123;
+/// Plugin version, as the `version` dataref reports it: 124 is 1.24.
+pub const VERSION: u32 = 124;
 /// Watts in one horsepower.
 pub const WATT_PER_HP: f64 = 745.699872;
 /// Rated shaft power in watts.

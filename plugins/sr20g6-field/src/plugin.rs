@@ -5,10 +5,10 @@
 //! [`Sim`] and the lists it fills at start, and this module carries that out.
 use crate::{
     board::{Board, PREFIX},
-    breaker_panel,
+    breaker_panel, cas,
     commands::{self, Action, Commands},
     eis::{self, KeyPhase, pages::Graphics},
-    engine::{self, Message},
+    engine::{self, Message, models},
     panel,
     runtime::Runtime,
     sim::{FmsEntry, Handle, Sim, Window},
@@ -19,6 +19,7 @@ use std::{
     cell::RefCell,
     ffi::{c_char, c_int, c_void},
     rc::Rc,
+    sync::Arc,
 };
 use xplane_g1000::Display;
 use xplane_plugin::{
@@ -188,6 +189,18 @@ impl Sim for XPlane {
     fn gps_destination(&self) -> i32 {
         xplm::gps_destination()
     }
+    fn play_chime(&self, pcm: &Arc<[u8]>, hz: i32) -> bool {
+        // Cockpit bus, mono 16-bit, once. A failed play still completes.
+        xplm::play_pcm_on_bus(
+            Arc::clone(pcm),
+            2, // FMOD_SOUND_FORMAT_PCM16
+            hz,
+            1,
+            0,
+            sdk::xplm_AudioInterior,
+            Box::new(|_| {}),
+        ) != 0
+    }
 }
 
 /// The display overlays and key listeners the page logic asks for.
@@ -262,7 +275,17 @@ struct Plugin {
     surfaces: [WindowSurface; 3],
     /// The after-physics and before-physics frame loops, while enabled.
     loops: Option<(PhaseFlightLoop, FlightLoop)>,
+    /// Test-only pointer input for the windows.
+    probe: Probe,
     _commands: Vec<Command>,
+    /// The pilot display's ALERTS softkey, while the alerting window owns it.
+    _cas_key: Option<Command>,
+    /// The simulator also acts on the press of that key now in progress.
+    cas_passed: bool,
+    /// The pilot display's FMS knob, while the Alerts window is open there.
+    _cas_knob: Vec<Command>,
+    /// The simulator's own engine start commands, listened to only.
+    _automatic: Vec<Command>,
     _menu: PluginMenu,
 }
 
@@ -353,7 +376,19 @@ impl Plugin {
             display: DisplayHost::default(),
             surfaces: Default::default(),
             loops: None,
+            probe: Probe::create()?,
             _commands: created,
+            _cas_key: Command::intercept(cas::SOFTKEY, Some(cas_key), true, 0).ok(),
+            cas_passed: true,
+            _cas_knob: cas::KNOB
+                .iter()
+                .enumerate()
+                .filter_map(|(i, (name, _))| Command::intercept(name, Some(cas_knob), true, i).ok())
+                .collect(),
+            _automatic: models::AUTOMATIC
+                .iter()
+                .filter_map(|name| Command::intercept(name, Some(automatic_start), true, 0).ok())
+                .collect(),
             _menu: menu,
         })
     }
@@ -373,6 +408,140 @@ impl Plugin {
             let value = (entry.read)(&self.rt) as f32;
             self.exports[index].set_f32(value);
             self.pushed[index] = value;
+        }
+        self.probe_state();
+    }
+
+    /// Carry out one written test-pointer event, then clear it.
+    fn probe(&mut self) {
+        let event = self.probe.event.get_f32() as i32;
+        if event == 0 {
+            return;
+        }
+        self.probe.event.set_f32(0.0);
+        let Some(window) = Probe::window(self.probe.window.get_f32()) else {
+            return;
+        };
+        let [x, y] = [self.probe.x.get_f32(), self.probe.y.get_f32()];
+        let value = self.probe.value.get_f32();
+        let surface = &mut self.surfaces[window as usize];
+        let mut found = None;
+        match event {
+            PROBE_DOWN => surface.mouse(x, y, sdk::xplm_MouseDown as c_int, false),
+            PROBE_DRAG => surface.mouse(x, y, sdk::xplm_MouseDrag as c_int, false),
+            PROBE_UP => surface.mouse(x, y, sdk::xplm_MouseUp as c_int, false),
+            PROBE_WHEEL => surface.wheel(x, y, value as c_int),
+            PROBE_HOVER => surface.hover(x, y),
+            PROBE_CONTROL => found = Some(surface.control(value as u32)),
+            PROBE_TAB => found = Some(surface.tab(value as usize)),
+            PROBE_RESIZE => {
+                // Keep the top left corner, as dragging the bottom right does.
+                let [left, top, _, _] = self.host.geometry(window);
+                if let Some(created) = self.host.windows.borrow().get(window as usize) {
+                    LiveWindow::of(created).set_geometry(
+                        left,
+                        top,
+                        left + x as c_int,
+                        top - y as c_int,
+                    );
+                }
+            }
+            _ => return,
+        }
+        if let Some(found) = found {
+            let [fx, fy] = found.unwrap_or([-1.0; 2]);
+            self.probe.found_x.set_f32(fx);
+            self.probe.found_y.set_f32(fy);
+        }
+        self.probe.count += 1.0;
+        self.probe.done.set_f32(self.probe.count);
+    }
+
+    /// Publish what the test pointer's window shows.
+    fn probe_state(&mut self) {
+        let Some(window) = Probe::window(self.probe.window.get_f32()) else {
+            return;
+        };
+        let [left, top, right, bottom] = self.host.geometry(window);
+        self.probe.width.set_f32((right - left) as f32);
+        self.probe.height.set_f32((top - bottom) as f32);
+        self.probe.tab.set_f32(self.rt.study.tab as f32);
+        self.probe
+            .scroll
+            .set_f32(self.surfaces[window as usize].scrolled());
+    }
+}
+
+/// Test-pointer events, written to `test_pointer_event` with the window
+/// (1 log, 2 systems, 3 breakers), x and y from the window's top left
+/// and `value`. Resize takes the new width and height in x and y.
+/// Control and tab look up where control or tab `value` was last drawn
+/// and answer in `test_pointer_found_x` and `_y` (-1 when absent).
+const PROBE_DOWN: i32 = 1;
+const PROBE_DRAG: i32 = 2;
+const PROBE_UP: i32 = 3;
+const PROBE_WHEEL: i32 = 4;
+const PROBE_RESIZE: i32 = 5;
+const PROBE_HOVER: i32 = 6;
+const PROBE_CONTROL: i32 = 7;
+const PROBE_TAB: i32 = 8;
+
+/// Test-only pointer input for the floating windows, for windows_card.py.
+/// Nothing happens until a harness writes `test_pointer_event`. The window's
+/// egui surface then gets the same calls the SDK's mouse, wheel and resize
+/// callbacks make; synthetic OS input never reaches X-Plane windows.
+struct Probe {
+    window: OwnedDataRef,
+    x: OwnedDataRef,
+    y: OwnedDataRef,
+    value: OwnedDataRef,
+    event: OwnedDataRef,
+    done: OwnedDataRef,
+    found_x: OwnedDataRef,
+    found_y: OwnedDataRef,
+    width: OwnedDataRef,
+    height: OwnedDataRef,
+    tab: OwnedDataRef,
+    scroll: OwnedDataRef,
+    count: f32,
+}
+
+impl Probe {
+    fn create() -> Result<Self, String> {
+        let input = |name: &str| {
+            OwnedDataRef::float(
+                &format!("{PREFIX}test_pointer_{name}"),
+                0.0,
+                true,
+                Some(written),
+            )
+        };
+        let output = |name: &str| {
+            OwnedDataRef::float(&format!("{PREFIX}test_pointer_{name}"), 0.0, false, None)
+        };
+        Ok(Self {
+            window: input("window")?,
+            x: input("x")?,
+            y: input("y")?,
+            value: input("value")?,
+            event: input("event")?,
+            done: output("done")?,
+            found_x: output("found_x")?,
+            found_y: output("found_y")?,
+            width: output("width")?,
+            height: output("height")?,
+            tab: output("tab")?,
+            scroll: output("scroll")?,
+            count: 0.0,
+        })
+    }
+
+    fn window(index: f32) -> Option<Window> {
+        match index as i32 {
+            1 => Some(Window::Log),
+            2 => Some(Window::Systems),
+            3 => Some(Window::Breakers),
+            _ => None,
         }
     }
 }
@@ -506,6 +675,57 @@ extern "C" fn command_pressed(
     0
 }
 
+/// The pilot display's ALERTS softkey: acknowledges or opens the Alerts
+/// window while the plugin draws the alerting window there; otherwise the
+/// simulator's own softkey.
+extern "C" fn cas_key(
+    _: sdk::XPLMCommandRef,
+    phase: sdk::XPLMCommandPhase,
+    _: *mut c_void,
+) -> c_int {
+    enter(|plugin| {
+        if !plugin.rt.cas.on_pfd {
+            return 1;
+        }
+        if phase == sdk::xplm_CommandBegin as sdk::XPLMCommandPhase {
+            plugin.cas_passed = cas::key(&mut plugin.rt);
+        }
+        // The simulator gets all of a press or none of it.
+        c_int::from(plugin.cas_passed)
+    })
+    .unwrap_or(1)
+}
+
+/// The pilot display's FMS knob: scrolls the Alerts window while it is open,
+/// otherwise the simulator's own knob.
+extern "C" fn cas_knob(
+    _: sdk::XPLMCommandRef,
+    phase: sdk::XPLMCommandPhase,
+    refcon: *mut c_void,
+) -> c_int {
+    let index = Command::identifier_from_refcon(refcon);
+    enter(|plugin| {
+        if phase == sdk::xplm_CommandBegin as sdk::XPLMCommandPhase {
+            c_int::from(!cas::turn(&mut plugin.rt, index))
+        } else {
+            c_int::from(!(plugin.rt.cas.on_pfd && plugin.rt.cas.cas.window))
+        }
+    })
+    .unwrap_or(1)
+}
+
+/// The simulator is starting the engine for the pilot. Always passed on.
+extern "C" fn automatic_start(
+    _: sdk::XPLMCommandRef,
+    phase: sdk::XPLMCommandPhase,
+    _: *mut c_void,
+) -> c_int {
+    if phase == sdk::xplm_CommandBegin as sdk::XPLMCommandPhase {
+        enter(|plugin| models::automatic_start(&mut plugin.rt));
+    }
+    1
+}
+
 /// A display key the page logic listens to. Passed on unless it says otherwise.
 extern "C" fn key_pressed(
     _: sdk::XPLMCommandRef,
@@ -525,11 +745,14 @@ extern "C" fn key_pressed(
 
 /// Other software wrote one of the writable datarefs.
 fn written() {
-    enter(|_| ());
+    enter(Plugin::probe);
 }
 
 extern "C" fn before_physics(_: f32, _: f32, _: c_int, _: *mut c_void) -> f32 {
-    enter(|plugin| engine::flight_loop(&mut plugin.rt));
+    enter(|plugin| {
+        engine::flight_loop(&mut plugin.rt);
+        cas::hold(&mut plugin.rt);
+    });
     -1.0
 }
 

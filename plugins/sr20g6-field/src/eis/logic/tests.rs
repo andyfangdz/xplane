@@ -202,6 +202,17 @@ fn current_view_follows_the_page() {
 }
 
 #[test]
+fn a_failed_oil_pump_shows_the_decaying_pressure() {
+    let (mut rt, sim) = started();
+    sim.set_float("sim/cockpit2/engine/indicators/oil_pressure_psi", 0, 0.0);
+    sim.set_int("sim/operation/failures/rel_oilpmp0", 0, 6);
+    rt.engine.models.oil_base_psi = 60.0;
+    rt.engine.models.oil_psi = 12.0;
+    sample_page(&mut rt, 0.25);
+    assert_eq!(rt.eis.oil_psi, 12.0);
+}
+
+#[test]
 fn a_sample_fills_the_indications_and_failures() {
     let (mut rt, sim) = started();
     sim.set_int("sim/operation/failures/rel_RPM_ind_0", 0, 6);
@@ -212,7 +223,8 @@ fn a_sample_fills_the_indications_and_failures() {
         0,
         29.5,
     );
-    rt.flight.effects.oil_supply = 0.5;
+    // The oil model's supply times gallery fill (engine/models.rs).
+    rt.engine.models.oil_factor = 0.5;
     rt.electrics.adahrs_fed = [1.0, 0.0];
     sample_page(&mut rt, 0.25);
     let e = &rt.eis;
@@ -299,6 +311,39 @@ fn a_fuel_entry_sets_the_totalizer() {
     assert!(rt.eis.saved_plan.verified);
     assert!((rt.eis.stats.remaining - 56.0).abs() < 1e-4);
     assert_eq!(rt.eis.used_gal, 0.0);
+}
+
+#[test]
+fn the_totalizer_starts_from_the_fuel_on_board() {
+    let (mut rt, sim) = started();
+    // The simulator's load-time value: half of the aircraft file's 56 gal.
+    let half = (28.0 * 6.0 / LB_PER_KG) as f32;
+    sim.set_float(INIT_KG, 0, half);
+    rt.flight.fuel_gal = [18.0, 18.0];
+    sample_page(&mut rt, 0.1);
+    assert!(
+        (rt.eis.stats.remaining - 36.0).abs() < 1e-3,
+        "{}",
+        rt.eis.stats.remaining
+    );
+    // Fuel loaded after the flight starts is followed until the engine runs.
+    rt.flight.fuel_gal = [28.0, 28.0];
+    sample_page(&mut rt, 0.1);
+    assert!((rt.eis.stats.remaining - 56.0).abs() < 1e-3);
+    rt.flight.running = 1.0;
+    sample_page(&mut rt, 0.1);
+    rt.flight.running = 0.0;
+    rt.flight.fuel_gal = [10.0, 10.0];
+    sample_page(&mut rt, 0.1);
+    assert!((rt.eis.stats.remaining - 56.0).abs() < 1e-3);
+
+    // A totalizer already counting belongs to whoever set it.
+    let (mut rt, sim) = started();
+    sim.set_float(INIT_KG, 0, half);
+    sim.set_float(USED_KG, 0, 1.0);
+    rt.flight.fuel_gal = [18.0, 18.0];
+    sample_page(&mut rt, 0.1);
+    assert_eq!(sim.value(INIT_KG).f[0], half);
 }
 
 #[test]

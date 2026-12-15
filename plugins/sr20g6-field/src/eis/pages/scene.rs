@@ -112,6 +112,15 @@ pub(crate) enum Shape {
         text: String,
         vertical: bool,
     },
+    /// A run of text from its left edge with each character `pitch` after the
+    /// last, for lettering set closer than the strike's own advance.
+    Spaced {
+        x: f32,
+        y: f32,
+        size: FontSize,
+        pitch: f32,
+        text: String,
+    },
     /// A bar rising from `positions[0]` to the value on a vertical scale.
     Column {
         x: f32,
@@ -194,6 +203,26 @@ impl Scene {
                         );
                     } else {
                         font.text(&draw.painter, anchor, *size, *align, text, color(ink));
+                    }
+                }
+                Shape::Spaced {
+                    x,
+                    y,
+                    size,
+                    pitch,
+                    text,
+                } => {
+                    for (i, (at, ch)) in text.char_indices().enumerate() {
+                        if ch != ' ' {
+                            font.text(
+                                &draw.painter,
+                                draw.point([x + i as f32 * pitch, *y]),
+                                *size,
+                                TextAlign::Left,
+                                &text[at..at + ch.len_utf8()],
+                                color(ink),
+                            );
+                        }
                     }
                 }
                 Shape::Column {

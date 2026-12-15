@@ -188,6 +188,7 @@ impl Surface {
                 origin: Pos2::ZERO,
             };
             c.scene.paint(&draw, font, layer);
+            c.cas.paint(&draw, font, layer);
             if let Some(s) = &c.dials {
                 // The dial page sits over the full engine page's black field.
                 let [l, t, r, b] = [0., 57., 1024., 553.];
@@ -258,6 +259,9 @@ impl Graphics {
                 &mut self.mfd.page
             };
             target.blit(page, [l, t, r, b], [l, t]);
+            for &[l, t, r, b] in &c.extra {
+                target.blit(page, [l, t, r, b], [l, t]);
+            }
         }
     }
 

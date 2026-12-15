@@ -7,6 +7,7 @@
 //! [`EngineFrame`] for the dial page. [`Graphics`] paints both with the
 //! shared G1000 widgets onto an off-screen page per display and copies it
 //! onto the display. Tests read the description without painting.
+mod cas;
 mod dials;
 mod display;
 mod electrical;
@@ -178,6 +179,10 @@ pub struct Composition {
     pub scene: Scene,
     /// The dial page's readings, on the full engine page only.
     pub dials: Option<EngineFrame>,
+    /// The crew alerting window and its softkey, all on the live layer.
+    pub cas: Scene,
+    /// Further rectangles to copy: the crew alerting window and its softkey.
+    pub extra: Vec<[u16; 4]>,
 }
 
 /// Choose and describe the plugin's part of a display. None leaves the
@@ -190,8 +195,28 @@ pub fn draw(rt: &mut Runtime, pilot: bool) -> Option<Composition> {
 /// [`draw`] for a view already chosen: the per-callback side effects, then
 /// the description from the runtime as they left it.
 fn render(rt: &mut Runtime, pilot: bool, view: View) -> Option<Composition> {
+    let here = cas_here(rt, pilot, view);
+    if pilot {
+        rt.cas.on_pfd = here;
+    }
     let shown = decide(rt, pilot, view)?;
-    Some(compose(rt, shown))
+    let mut c = compose(rt, shown);
+    if here {
+        cas::draw(&mut c, rt, rt.eis.flash_seconds);
+        rt.cas.draws += 1.0;
+    }
+    Some(c)
+}
+
+/// Whether a display shows the crew alerting window: the pilot display in
+/// normal and reversionary mode, and the multifunction display in
+/// reversion when the pilot display is dark (POH 7).
+fn cas_here(rt: &Runtime, pilot: bool, view: View) -> bool {
+    match view {
+        View::Power => pilot,
+        View::BackupStrip => pilot || !rt.cas.display[0],
+        _ => false,
+    }
 }
 
 /// The side effects of one display callback: cancel the editor or lean
@@ -286,6 +311,8 @@ fn compose(rt: &Runtime, shown: Shown) -> Composition {
         shown,
         scene,
         dials,
+        cas: Scene::default(),
+        extra: Vec::new(),
     }
 }
 

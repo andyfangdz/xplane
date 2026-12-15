@@ -21,6 +21,8 @@ const fn sample(
         running,
         oil_psi: 75.0,
         oil_pump_failed: false,
+        delivery: 1.0,
+        leak_qt_h: 0.0,
         single_mag: false,
     }
 }
@@ -177,7 +179,9 @@ fn service_and_bounds() {
     c.fouling = 1.0;
     let worst = step(&mut c, &sample(800.0, 0.0, 1.0, 90.0, 140.0, true), 0.0);
     near(worst.roughness, 1.0);
-    near(worst.power_loss, 0.96);
+    // Plugs and wear only. Starvation acts through the oil system over time.
+    near(worst.starvation, 1.0);
+    near(worst.power_loss, 0.30);
 }
 
 #[test]
@@ -188,11 +192,27 @@ fn failures_and_start() {
     c.oil_qt = 3.0;
     let starved = step(&mut c, &s, 1.0);
     assert!(starved.oil_low && starved.starvation > 0.0 && starved.oil_supply < 0.4);
-    assert!(starved.power_loss > 0.3);
+    // No power is lost at once: the oil system takes minutes (oil.rs).
+    assert!(starved.power_loss == 0.0);
     c.top_up();
     assert!(step(&mut c, &s, 1.0).starvation == 0.0);
     s.oil_pump_failed = true;
-    near(step(&mut c, &s, 1.0).power_loss, 0.96);
+    let failed = step(&mut c, &s, 1.0);
+    assert!(failed.starvation == 1.0 && failed.power_loss == 0.0);
+    s.oil_pump_failed = false;
+    // The plugin passes the pump's decaying delivery instead of the flag.
+    s.delivery = 0.5;
+    let halved = step(&mut c, &s, 1.0);
+    near(halved.oil_supply, 0.5);
+    near(halved.starvation, 0.0);
+    s.delivery = 1.0;
+    // A leak drains the sump while the engine runs.
+    let before = c.oil_qt;
+    s.leak_qt_h = 60.0;
+    step(&mut c, &s, 60.0 / 60.0);
+    near(before - c.oil_qt, (0.020 + 0.060 * 0.7 + 60.0) / 3600.0);
+    s.leak_qt_h = 0.0;
+    c.top_up();
     s.oil_pump_failed = false;
     s.oil_psi = 12.5;
     near(step(&mut c, &s, 1.0).starvation, 0.5);
@@ -221,6 +241,7 @@ fn failures_and_start() {
         oil_f,
         fuel_psi,
         gph,
+        held: None,
     };
     let start = |seconds: i32, oil: f64| {
         let mut t = EngineTransients::default();
@@ -294,7 +315,7 @@ fn crank_pressure() {
     near(step(&mut c, &s, 0.0).power_loss, 0.0);
     s.oil_psi = 12.5;
     let partial = step(&mut c, &s, 0.0);
-    near(partial.power_loss, 0.48);
+    near(partial.power_loss, 0.0);
     near(governor_rate(6.0, partial.starvation, false, false), -3.0);
     near(governor_rate(6.0, partial.starvation, false, true), 0.0);
     near(governor_rate(6.0, 1.0, false, true), -12.0);

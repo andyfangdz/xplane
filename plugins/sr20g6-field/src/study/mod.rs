@@ -12,7 +12,7 @@ use crate::{
     sim::{Handle, Ref, Sim, Window},
 };
 use sr20g6_core::{
-    alerts::Alerts,
+    alerts::{Alerts, Sample},
     braking::Recorder,
     elec::Breaker,
     num::{clamp, max, min},
@@ -635,6 +635,7 @@ pub fn clear(rt: &mut Runtime) {
     study.eng = Log::default();
     study.cups = [0; 5];
     study.history = [Event::default(); 7];
+    crate::cas::clear(rt);
     rt.sim.show_window(Window::Systems, false);
 }
 
@@ -731,30 +732,35 @@ pub fn step(rt: &mut Runtime, dt: f64) {
     } else {
         study.alerts.brake_f
     };
-    study.alerts.update(
-        dt,
-        study.online,
-        value(&*sim, &study.pitot_switch) == 1,
-        heat_alive,
-        if eis.bad_oat { f64::NAN } else { flight.oat },
-        if eis.bad_adc { f64::NAN } else { flight.ias },
-        flight.flaps,
-        if flight.cranking {
+    // Each alert reads only its own sensors: a lost sensor drops that alert
+    // and leaves the others (audit findings 22 and 23). Oil pressure is read
+    // whether or not the engine runs, so the warning shows before start.
+    let lost = |gone: bool, v: f64| if ready && !gone { v } else { f64::NAN };
+    let engine_data = eis.registered != 0.0 && !eis.bad_gea;
+    let sample = Sample {
+        heat_on: ready && value(&*sim, &study.pitot_switch) == 1,
+        heat_power: heat_alive,
+        oat_c: lost(eis.bad_oat, flight.oat),
+        kias: lost(eis.bad_adc, flight.ias),
+        flap_pct: lost(false, flight.flaps),
+        starter_s: if ready && engine_data && flight.cranking {
             flight.engine_transients.crank_s
         } else {
             0.0
         },
-        study.park_control.bound() && study.park_control.scalar(&*sim) > 0.05,
-        if flight.running != 0.0 && flight.rpm > 500.0 && !eis.bad_oil_p {
-            eis.oil_psi
-        } else {
-            f64::NAN
-        },
-        brake_f,
-        if study.co_test != 0.0 { 60.0 } else { 0.0 },
-    );
+        parked: lost(
+            !study.park_control.bound(),
+            crate::flight::num(study.park_control.scalar(&*sim) > 0.05),
+        ),
+        oil_psi: lost(!engine_data || eis.bad_oil_p, eis.oil_psi),
+        rpm: lost(!engine_data || eis.bad_rpm, flight.rpm),
+        brake_f: lost(false, brake_f),
+        co_ppm: lost(false, if study.co_test != 0.0 { 60.0 } else { 0.0 }),
+    };
+    study.alerts.update(dt, &sample);
     wheel_sample(rt, dt);
     engine_events(rt, dt);
+    crate::cas::step(rt, dt);
     let study = &mut rt.study;
     if rt.flight.park == 0.0 {
         study.draining = -1;
@@ -925,6 +931,10 @@ pub fn operate(rt: &mut Runtime, mut n: i32) {
 
 /// One of the window's commands was pressed, by position in its list.
 pub fn dispatch(rt: &mut Runtime, index: usize) {
+    if index == crate::cas::BUTTON {
+        crate::cas::press(rt);
+        return;
+    }
     operate(rt, index as i32);
 }
 
@@ -1011,4 +1021,5 @@ pub fn start(rt: &mut Runtime, board: &mut Board, commands: &mut Commands) -> bo
         && board.value("brake_peak", |rt| rt.study.recorder.peak_brake)
         && board.value("brake_skid", |rt| rt.study.recorder.peak_skid)
         && board.value("oil_25_seconds", |rt| rt.study.eng.pressure25)
+        && crate::cas::start(rt, board, commands)
 }

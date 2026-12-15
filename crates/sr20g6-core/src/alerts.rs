@@ -1,8 +1,14 @@
-//! Crew alert conditions.
+//! Crew alert conditions measured by the plugin itself: pitot heat, flap
+//! overspeed, starter, parking brake, oil pressure, brake temperature and
+//! carbon monoxide.
 //!
-//! POH 3-35/36, 3A-9 and 3A-18..22. Inputs are measured simulator
-//! quantities unless explicitly selected as test inputs in Systems.
+//! POH 2-9, 3-21, 3-35/36, 3A-8/9 and 3A-18..22. Inputs are measured
+//! simulator quantities unless explicitly selected as test inputs in
+//! Systems. Each alert depends only on its own inputs: a lost input (NaN)
+//! clears that alert and its timer and leaves the others alone. The crew
+//! alerting system in [`crate::cas`] reads these levels.
 
+use crate::eis::limits::{self, Band};
 use crate::num::{clamp, max, min};
 
 /// Alert levels (0 off, 2 caution, 3 warning) with their timers and the
@@ -25,7 +31,8 @@ pub struct Alerts {
     pub starter: f64,
     /// Parking brake set.
     pub park: f64,
-    /// Oil pressure out of range.
+    /// Oil pressure out of range: 3 below 25 or above 115 psi, 2 from 25 to
+    /// 55 psi above 1000 RPM.
     pub oil: f64,
     /// Brake temperature.
     pub brake: f64,
@@ -51,6 +58,67 @@ impl Default for Alerts {
             co: 0.0,
             brake_f: f64::NAN,
         }
+    }
+}
+
+/// One frame of inputs. NaN marks a lost measurement.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sample {
+    /// Pitot heat switch on.
+    pub heat_on: bool,
+    /// Pitot heater drawing current.
+    pub heat_power: bool,
+    /// Outside air temperature, C.
+    pub oat_c: f64,
+    /// Indicated airspeed, kt.
+    pub kias: f64,
+    /// Flap position, percent.
+    pub flap_pct: f64,
+    /// Seconds the starter has been engaged, 0 when it is not.
+    pub starter_s: f64,
+    /// Parking brake: 1 set, 0 released.
+    pub parked: f64,
+    /// Indicated oil pressure, psi.
+    pub oil_psi: f64,
+    /// Engine speed, RPM.
+    pub rpm: f64,
+    /// Brake temperature, F.
+    pub brake_f: f64,
+    /// Carbon monoxide, ppm.
+    pub co_ppm: f64,
+}
+
+impl Default for Sample {
+    fn default() -> Self {
+        Self {
+            heat_on: false,
+            heat_power: false,
+            oat_c: f64::NAN,
+            kias: f64::NAN,
+            flap_pct: f64::NAN,
+            starter_s: 0.0,
+            parked: f64::NAN,
+            oil_psi: f64::NAN,
+            rpm: f64::NAN,
+            brake_f: f64::NAN,
+            co_ppm: f64::NAN,
+        }
+    }
+}
+
+/// Oil pressure alert level for a pressure and engine speed: 3 below 25 or
+/// above 115 psi whatever the speed, so the warning shows before start; 2
+/// from 25 to 55 psi above 1000 RPM (POH 2-9 note b, 3-21, 3A-8). A lost
+/// pressure is 0; a lost speed only drops the caution.
+pub fn oil_level(psi: f64, rpm: f64) -> f64 {
+    if !psi.is_finite() {
+        return 0.0;
+    }
+    match limits::oil_pressure(max(psi, 0.0), rpm) {
+        Band::Red => 3.0,
+        // The high yellow arc is a gauge colour only, not a caution.
+        Band::Yellow if psi < limits::OIL_PRESSURE_SCALE.green_low => 2.0,
+        _ => 0.0,
     }
 }
 
@@ -86,30 +154,9 @@ impl Alerts {
             + 1.8 * watts * seconds / 9000.0;
     }
 
-    /// Re-evaluate every alert after `seconds`. Offline clears all alerts
-    /// and timers but keeps the brake temperature estimate.
-    #[allow(clippy::too_many_arguments)]
-    pub fn update(
-        &mut self,
-        seconds: f64,
-        online: bool,
-        heat_on: bool,
-        heat_power: bool,
-        oat_c: f64,
-        kias: f64,
-        flap_pct: f64,
-        starter_s: f64,
-        parked: bool,
-        pressure: f64,
-        temp_f: f64,
-        ppm: f64,
-    ) {
-        if !online {
-            let residual = self.brake_f;
-            *self = Alerts::default();
-            self.brake_f = residual;
-            return;
-        }
+    /// Re-evaluate every alert after `seconds`. An alert whose input is lost
+    /// is off and its timer restarts; the others carry on.
+    pub fn update(&mut self, seconds: f64, s: &Sample) {
         let timed = |trigger: bool, timer: &mut f64, limit: f64| {
             *timer = if trigger {
                 min(*timer + seconds, limit)
@@ -119,35 +166,39 @@ impl Alerts {
             *timer >= limit - 1.0e-6
         };
         let level = |on: bool, value: f64| if on { value } else { 0.0 };
-        self.heat = level(heat_on && !heat_power, 2.0);
-        self.required = level(timed(!heat_on && oat_c < 5.0, &mut self.cold_s, 15.0), 2.0);
+        self.heat = level(s.heat_on && !s.heat_power, 2.0);
+        // NaN compares false, so a lost temperature never counts as cold.
+        self.required = level(
+            timed(!s.heat_on && s.oat_c < 5.0, &mut self.cold_s, 15.0),
+            2.0,
+        );
+        let flaps = s.flap_pct;
         self.overspeed = level(
             timed(
-                (flap_pct >= 99.0 && kias > 115.0)
-                    || ((flap_pct - 50.0).abs() < 1.0 && kias > 155.0),
+                (flaps >= 99.0 && s.kias > 115.0) || ((flaps - 50.0).abs() < 1.0 && s.kias > 155.0),
                 &mut self.fast_s,
                 5.0,
             ),
             2.0,
         );
-        self.starter = if starter_s > 30.0 + 1.0e-6 {
+        self.starter = if s.starter_s > 30.0 + 1.0e-6 {
             3.0
-        } else if starter_s > 15.0 + 1.0e-6 {
+        } else if s.starter_s > 15.0 + 1.0e-6 {
             2.0
         } else {
             0.0
         };
-        self.park = level(parked, 2.0);
-        self.oil = level(pressure < 25.0 || pressure > 115.0, 3.0);
-        let warm = timed(temp_f >= 270.0, &mut self.hot_s, 5.0);
-        self.brake = if temp_f > 293.0 {
+        self.park = level(s.parked >= 0.5, 2.0);
+        self.oil = oil_level(s.oil_psi, s.rpm);
+        let warm = timed(s.brake_f >= 270.0, &mut self.hot_s, 5.0);
+        self.brake = if s.brake_f > 293.0 {
             3.0
         } else if warm {
             2.0
         } else {
             0.0
         };
-        self.co = level(ppm > 50.0, 3.0);
+        self.co = level(s.co_ppm > 50.0, 3.0);
     }
 }
 

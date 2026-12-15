@@ -2,7 +2,7 @@
 //!
 //! Each module lists its commands when the plugin starts. The plugin creates
 //! them in the simulator and calls [`dispatch`] when one is pressed.
-use crate::{breaker_panel, electrics, panel, runtime::Runtime, study};
+use crate::{breaker_panel, electrics, panel, runtime::Runtime, standby, study};
 
 /// What a plugin command does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,6 +21,8 @@ pub enum Action {
     Part(usize),
     /// Set or clear a training fault in the network.
     Fault(usize),
+    /// One of the standby module's commands, by position.
+    Standby(usize),
     /// Push every breaker in, replace fuses and clear the training faults.
     ResetBreakers,
     /// Connect or remove external power.
@@ -74,6 +76,7 @@ pub fn dispatch(rt: &mut Runtime, action: Action) {
         Action::Panel(index) => panel::command(rt, index),
         Action::Study(index) => study::dispatch(rt, index),
         Action::BreakerPanel => breaker_panel::dispatch(rt),
+        Action::Standby(index) => standby::handle(rt, index),
         other => electrics::handle(rt, other),
     }
 }

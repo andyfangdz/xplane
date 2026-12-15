@@ -1,13 +1,14 @@
 //! Engine deck, propeller linkage, the frame loop and the plugin's lifecycle.
 mod adjust;
+pub mod conflict;
+pub mod models;
 #[cfg(test)]
 mod tests;
 
-pub use adjust::{
-    FuelMap, IntakeAir, SpareColumns, WINDMILL_RATIO, WING_FIRST, WING_PANELS, Windmill, Wing,
-};
+pub use adjust::{FuelMap, IntakeAir, SpareColumns, WING_FIRST, WING_PANELS, Windmill, Wing};
 
 use crate::{
+    airframe,
     board::Board,
     breaker_panel,
     commands::Commands,
@@ -20,7 +21,7 @@ use crate::{
     study,
 };
 use sr20g6_core::{
-    book,
+    book, clock,
     condition::{self, Condition, EngineSample},
     engine_health::{StartSample, WarmIntake},
     num::max,
@@ -55,6 +56,10 @@ pub struct State {
     pub head: SpareColumns,
     /// Spare columns of the exhaust temperature indication.
     pub exhaust: SpareColumns,
+    /// Corrections standing down for another writer.
+    pub conflicts: conflict::Conflicts,
+    /// Oil, induction, start, ignition and feed models.
+    pub models: models::Models,
 }
 
 impl Default for State {
@@ -72,6 +77,8 @@ impl Default for State {
             intake_air: IntakeAir::default(),
             head: SpareColumns::default(),
             exhaust: SpareColumns::default(),
+            conflicts: conflict::Conflicts::default(),
+            models: models::Models::default(),
         }
     }
 }
@@ -183,6 +190,7 @@ pub fn release(rt: &mut Runtime) {
     electrics::release(rt);
     instruments::schedule_warning(rt, false);
     instruments::release(rt);
+    airframe::update(rt, false);
     if on(rt.flight.matched) && matches(rt) {
         rt.engine
             .head
@@ -303,24 +311,42 @@ pub fn sample(rt: &mut Runtime) -> bool {
 pub fn flight_loop(rt: &mut Runtime) {
     let sim = rt.sim.clone();
     rt.flight.matched = num(matches(rt));
-    let paused = rt.refs.paused.integer(&*sim) != 0;
-    if !on(rt.flight.matched)
-        || !on(rt.flight.enabled)
-        || paused
-        || rt.refs.replay.integer(&*sim) != 0
-    {
-        if !on(rt.flight.matched) || !on(rt.flight.enabled) || rt.refs.replay.integer(&*sim) != 0 {
-            rt.flight.restricted = 0.0;
-            rt.flight.bypassed = 0.0;
-            rt.flight.warm_intake = WarmIntake::default();
-            eis::reset(rt);
-            rt.flight.have_sample = false;
-        }
+    if !on(rt.flight.matched) || !on(rt.flight.enabled) || rt.refs.replay.integer(&*sim) != 0 {
+        rt.flight.restricted = 0.0;
+        rt.flight.bypassed = 0.0;
+        rt.flight.warm_intake = WarmIntake::default();
+        eis::reset(rt);
+        rt.flight.have_sample = false;
+        rt.engine.models.clock.reset();
         release(rt);
         return;
     }
-    let dt = f64::from(rt.refs.period.scalar(&*sim));
-    if !(dt > 0.0 && dt <= 1.0) || !sample(rt) || !adjust::linkage(rt, dt) {
+    // Paused: hold every value and override as it stands, so nothing jumps
+    // on the frame the simulator resumes (audit finding 20). The clock
+    // starts afresh: time that passed in the pause is not a step.
+    if rt.refs.paused.integer(&*sim) != 0 {
+        rt.engine.models.clock.reset();
+        return;
+    }
+    // Simulated seconds from the simulator's running clock, so 2x and 4x
+    // acceleration and a slowed simulator advance every model with the
+    // flight model. When the clock cannot be read or restarted, the frame
+    // period times the time ratio stands in for one frame.
+    let dt = match models::clock_step(rt) {
+        Some(0.0) => return, // no simulated time passed: hold
+        Some(dt) => dt,
+        None => clock::sim_step(
+            f64::from(rt.refs.period.scalar(&*sim)),
+            models::time_ratio(rt),
+        ),
+    };
+    let first = !rt.flight.have_sample;
+    if !(dt > 0.0 && dt <= 1.0) || !sample(rt) {
+        release(rt);
+        return;
+    }
+    models::before(rt, dt, first);
+    if !adjust::linkage(rt, dt) {
         release(rt);
         return;
     }
@@ -331,8 +357,12 @@ pub fn flight_loop(rt: &mut Runtime) {
     adjust::wing_update(rt, true);
     adjust::intake_air_update(rt, on(rt.flight.running), dt);
     instruments::schedule_warning(rt, true);
+    airframe::update(rt, true);
     let on_ground = rt.refs.on_ground.integer(&*sim) != 0;
     let pump_failed = rt.refs.pump_fault.integer(&*sim) == 6;
+    let oil = &rt.engine.models.oil;
+    let (delivery, gallery) = (oil.delivery, oil.gallery);
+    let (oil_base, leak) = (rt.engine.models.oil_base_psi, rt.engine.models.leak_qt_h);
     let flight = &mut rt.flight;
     flight.active = 1.0;
     flight.have_sample = true;
@@ -352,12 +382,25 @@ pub fn flight_loop(rt: &mut Runtime) {
             oil_c: (flight.oil_f - 32.0) / 1.8,
             cht_c: (peak - 32.0) / 1.8,
             running,
-            oil_psi: flight.oil_pressure,
-            oil_pump_failed: pump_failed,
+            // The pressure the pump makes now: the oil model lets it decay
+            // after a pump failure and build after a start.
+            oil_psi: if pump_failed {
+                oil_base
+            } else {
+                flight.oil_pressure
+            } * delivery
+                * gallery,
+            oil_pump_failed: false,
+            delivery,
+            leak_qt_h: leak,
             single_mag: flight.single_mag,
         },
         dt,
     );
+    let gate_factor = models::gate(rt, dt);
+    let start_fuel = models::start_fuel(rt);
+    let held = rt.engine.models.gate.held(running);
+    let flight = &mut rt.flight;
     let charge = flight.warm_intake.step(
         running,
         flight.cranking,
@@ -372,6 +415,11 @@ pub fn flight_loop(rt: &mut Runtime) {
     if charge > 0.0 && rt.refs.intake.writable(&*sim) {
         sim.set_vf(rt.refs.intake.handle, 0, &[charge]);
     }
+    if let Some(fuel) = start_fuel
+        && rt.refs.intake.writable(&*sim)
+    {
+        sim.set_vf(rt.refs.intake.handle, 0, &[fuel]);
+    }
     flight.engine_transients.advance(
         &StartSample {
             cranking: flight.cranking,
@@ -381,6 +429,7 @@ pub fn flight_loop(rt: &mut Runtime) {
             oil_f: flight.oil_f,
             fuel_psi: flight.fuel_pressure,
             gph: flight.gph,
+            held,
         },
         dt,
     );
@@ -389,6 +438,8 @@ pub fn flight_loop(rt: &mut Runtime) {
         flight.effects.roughness = max(flight.effects.roughness, start_roughness);
         flight.effects.power_loss = max(flight.effects.power_loss, 0.12 * start_roughness);
     }
+    models::after(rt, dt, pump_failed, gate_factor);
+    let flight = &mut rt.flight;
     if running {
         flight.dirty = true;
     }
@@ -398,6 +449,7 @@ pub fn flight_loop(rt: &mut Runtime) {
     } {
         save(rt);
     }
+    let alternate = rt.engine.models.alternate;
     let flight = &mut rt.flight;
     let engine = power::deck(
         running,
@@ -405,7 +457,7 @@ pub fn flight_loop(rt: &mut Runtime) {
         flight.map_inhg,
         flight.rpm,
         flight.pa,
-        flight.oat,
+        sr20g6_core::induction::Induction::intake_oat(flight.oat, alternate),
         &flight.tune,
     );
     flight.deck_weight = engine.weight;
@@ -421,6 +473,8 @@ pub fn flight_loop(rt: &mut Runtime) {
     flight.climb = book::climb(flight.pa, flight.oat, flight.lb, flight.flaps);
     flight.climb_valid = num(flight.climb.valid);
     flight.climb_flow = book::max_power_gph(flight.pa);
+    conflict::recover(rt, dt);
+    conflict::publish(rt);
     electrics::step(rt, dt);
     eis::sample_page(rt, dt);
     study::step(rt, dt);
@@ -444,6 +498,7 @@ fn set_enabled(rt: &mut Runtime, value: f32) {
         study::clear(rt);
         eis::reset(rt);
         rt.flight.have_sample = false;
+        models::clear_stop(rt);
         release(rt);
         save(rt);
     }
@@ -593,6 +648,82 @@ fn fields() -> Vec<Field> {
         shown("start_roughness", |rt| {
             rt.flight.engine_transients.start_roughness
         }),
+        shown("conflict", |rt| f64::from(rt.engine.conflicts.mask)),
+        shown("oil_psi", |rt| rt.engine.models.oil_psi),
+        shown("oil_delivery", |rt| rt.engine.models.oil.delivery),
+        shown("oil_temp_rise_f", |rt| rt.engine.models.oil.temp_rise_f),
+        shown("oil_damage", |rt| rt.engine.models.oil.damage),
+        shown("seized", |rt| num(rt.engine.models.oil.seized)),
+        shown("filter_ice", |rt| rt.engine.models.induction.ice),
+        shown("induction_blockage", |rt| {
+            rt.engine.models.induction.blockage
+        }),
+        shown("induction_opening", |rt| rt.engine.models.induction.opening),
+        shown("alt_air", |rt| num(rt.engine.models.alternate)),
+        shown("start_caught", |rt| num(rt.engine.models.gate.caught)),
+        shown("start_quality", |rt| rt.engine.models.gate.quality),
+        shown("start_factor", |rt| rt.engine.models.gate.factor),
+        shown("start_charge_s", |rt| rt.engine.models.gate.charge_s),
+        shown("flooded", |rt| num(rt.engine.models.gate.flooded)),
+        shown("underprimed", |rt| num(rt.engine.models.gate.short)),
+        shown("feed_surge", |rt| rt.engine.models.feed.surge),
+        shown("feed_air_s", |rt| rt.engine.models.feed.air_s),
+        shown("starved", |rt| num(rt.engine.models.feed.starved)),
+        shown("feed_loss", |rt| rt.engine.models.feed_loss),
+        shown("ignition_loss", |rt| rt.engine.models.ignition.power_loss),
+        shown("egt1_f", |rt| rt.flight.egt_f[0]),
+        shown("egt2_f", |rt| rt.flight.egt_f[1]),
+        shown("egt3_f", |rt| rt.flight.egt_f[2]),
+        shown("egt4_f", |rt| rt.flight.egt_f[3]),
+        shown("cht1_f", |rt| rt.flight.cht_f[0]),
+        shown("cht2_f", |rt| rt.flight.cht_f[1]),
+        shown("cht3_f", |rt| rt.flight.cht_f[2]),
+        shown("cht4_f", |rt| rt.flight.cht_f[3]),
+        shown("dead_cylinders", |rt| {
+            rt.engine
+                .models
+                .ignition
+                .dead
+                .iter()
+                .filter(|&&d| d)
+                .count() as f64
+        }),
+        written(
+            "fault/magneto",
+            |rt| f64::from(rt.engine.models.faults.dead_magneto),
+            |rt, v| {
+                if v.is_finite() && (0.0..=2.0).contains(&v) {
+                    rt.engine.models.faults.dead_magneto = v.round() as i32;
+                }
+            },
+        ),
+        written(
+            "fault/plug",
+            |rt| f64::from(rt.engine.models.faults.fouled_plug),
+            |rt, v| {
+                if v.is_finite() && (0.0..=8.0).contains(&v) {
+                    rt.engine.models.faults.fouled_plug = v.round() as i32;
+                }
+            },
+        ),
+        written(
+            "fault/oil_leak_qt_h",
+            |rt| rt.engine.models.leak_qt_h,
+            |rt, v| {
+                if v.is_finite() && (0.0..=120.0).contains(&v) {
+                    rt.engine.models.leak_qt_h = f64::from(v);
+                }
+            },
+        ),
+        written(
+            "fault/induction_block",
+            |rt| rt.engine.models.induction_fault,
+            |rt, v| {
+                if v.is_finite() && (0.0..=1.0).contains(&v) {
+                    rt.engine.models.induction_fault = f64::from(v);
+                }
+            },
+        ),
         shown("fine_stop_deg", |rt| rt.flight.fine_stop),
         shown("ias_active", |rt| rt.instruments.owned),
         shown("kcas", |rt| rt.instruments.kcas),
@@ -678,29 +809,26 @@ pub fn start(
         return false;
     }
     electrics::start(rt, board, commands);
+    airframe::start(rt, board);
     if !study::start(rt, board, commands) || !breaker_panel::start(rt, commands) {
         return false;
     }
     bind_writable(&*sim, &mut rt.engine.wing.efficiency);
     bind_writable(&*sim, &mut rt.engine.intake_air.reference);
     bind_writable(&*sim, &mut rt.engine.windmill.friction);
+    models::bind(rt);
     rt.instruments.available = instruments::bind(rt);
     if !rt.instruments.available {
         sim.log("[SR20 G6] Native airspeed calibration retained.\n");
     }
-    sim.log("[SR20 G6] Field Edition 1.23 loaded\n");
+    sim.log("[SR20 G6] Field Edition 1.24 loaded\n");
     true
 }
 
 /// Plugin enable, before the frame loops and display pages are created:
 /// forget the conflicts seen earlier so every correction gets a new try.
 pub fn enable(rt: &mut Runtime) {
-    rt.engine.windmill.conflict_seen = false;
-    rt.engine.wing.blocked = false;
-    rt.engine.intake_air.blocked = false;
-    rt.instruments.warned_conflict = false;
-    rt.engine.conflict = false;
-    rt.engine.fuel_map.blocked = false;
+    conflict::rearm(rt);
 }
 
 /// Plugin disable, after the frame loops are destroyed.
@@ -710,6 +838,7 @@ pub fn disable(rt: &mut Runtime, host: &mut dyn Host) {
     study::clear(rt);
     eis::stop(rt, host);
     rt.flight.have_sample = false;
+    models::clear_stop(rt);
     release(rt);
     save(rt);
     rt.sim.show_window(Window::Log, false);
@@ -722,6 +851,7 @@ pub fn stop(rt: &mut Runtime, host: &mut dyn Host) {
     study::stop(rt);
     electrics::stop(rt);
     eis::stop(rt, host);
+    models::clear_stop(rt);
     release(rt);
     save(rt);
 }
@@ -739,12 +869,18 @@ pub fn message(rt: &mut Runtime, message: Message) {
         study::clear(rt);
         rt.flight.engine_transients = Default::default();
         rt.flight.warm_intake = WarmIntake::default();
+        models::clear_stop(rt);
+        rt.engine.models.reset();
         eis::reset(rt);
         rt.eis.saved_plan = Default::default();
         rt.eis.startup = Default::default();
         rt.flight.have_sample = false;
+        airframe::reset(rt);
         release(rt);
         save(rt);
         rt.flight.matched = 0.0;
+        // A new aircraft or airport gives every correction a new try.
+        conflict::rearm(rt);
+        conflict::publish(rt);
     }
 }

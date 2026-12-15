@@ -5,7 +5,7 @@ pub mod data;
 pub mod limits;
 
 use crate::book::Cruise;
-use crate::num::{clamp, max};
+use crate::num::clamp;
 
 /// Which engine display the X1000 is showing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -32,7 +32,10 @@ pub fn powered(volts: f64, efis_fault: i32, screen_fault: i32) -> bool {
 pub fn layout(mode: i32, overlay: i32, title: &str, backup: bool, pilot: bool) -> View {
     // X1000 startup displays can differ. The PFD can already be in
     // reversion while the MFD still shows its database confirmation.
-    if overlay != 0 {
+    // Negative overlays are those startup pages. The pilot display's windows
+    // (alerts, timer, nearest, flight plan and so on) open in its lower right
+    // corner, clear of everything drawn there for the pilot.
+    if overlay < 0 || (overlay != 0 && !pilot) {
         return View::Stock;
     }
     if backup {
@@ -240,8 +243,18 @@ pub fn fraction(v: f64, lo: f64, hi: f64) -> f32 {
 
 /// Lean assist peak estimator.
 ///
-/// Garmin 190-02183-03 Rev A, Fig 3-18. The peak estimator is local to
-/// these gauges. Only a measured mixture AND flow reduction arms detection.
+/// Garmin 190-02183-03 Rev A, Fig 3-18, and the Cirrus Perspective pilot's
+/// guide, 3.3: the first cylinder to peak is marked "1st" and its present
+/// temperature is shown as a deviation from its peak; each later peak is
+/// marked on its bar and the last one "Last". The estimator is local to these
+/// gauges. Only a measured mixture AND flow reduction arms detection.
+///
+/// A peak is the highest temperature a cylinder reached while the pilot
+/// leaned. It is confirmed only once the cylinder has stayed at least
+/// [`PEAK_DIP_F`] below it for [`PEAK_SETTLE_S`] without a break, so a
+/// one-sample dip from probe noise or a lever jiggle marks nothing. The
+/// order of peaks is the order of the peak times, not of the confirmations,
+/// so two cylinders confirmed in one sample are still ordered.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Assist {
     /// Lean assist is active.
@@ -260,7 +273,18 @@ pub struct Assist {
     pub initial_mix: f64,
     /// Fuel flow when armed.
     pub initial_flow: f64,
+    /// Seconds since the search was armed.
+    pub clock: f64,
+    /// When each cylinder reached its highest temperature, s.
+    pub peak_at: [f64; 4],
+    /// Seconds each cylinder has stayed below its peak by the dip.
+    pub below_s: [f64; 4],
 }
+
+/// Fall below a cylinder's highest temperature that can mark a peak, F.
+pub const PEAK_DIP_F: f64 = 5.0;
+/// Seconds the fall must last without a break.
+pub const PEAK_SETTLE_S: f64 = 2.0;
 
 impl Default for Assist {
     fn default() -> Self {
@@ -273,6 +297,9 @@ impl Default for Assist {
             high: [0.0; 4],
             initial_mix: 0.0,
             initial_flow: 0.0,
+            clock: 0.0,
+            peak_at: [0.0; 4],
+            below_s: [0.0; 4],
         }
     }
 }
@@ -287,10 +314,10 @@ impl Assist {
         self.high = *temperatures;
     }
 
-    /// Add one frame of temperatures.
+    /// Add `dt` seconds of temperatures.
     #[allow(clippy::needless_range_loop)]
-    pub fn sample(&mut self, temperatures: &[f64; 4], mix_ratio: f64, flow: f64) {
-        if !self.on {
+    pub fn sample(&mut self, temperatures: &[f64; 4], mix_ratio: f64, flow: f64, dt: f64) {
+        if !self.on || !(dt > 0.0 && dt <= 1.0) {
             return;
         }
         let leaning = self.initial_mix - mix_ratio >= 0.005 && self.initial_flow - flow >= 0.05;
@@ -299,27 +326,55 @@ impl Assist {
             self.arm(temperatures, mix, initial_flow);
             return;
         }
-        let mut detected = 0;
-        let mut cylinder = -1;
+        self.clock += dt;
+        let mut confirmed = [false; 4];
         for i in 0..4 {
             if self.found[i] {
                 continue;
             }
-            self.high[i] = max(self.high[i], temperatures[i]);
-            if leaning && self.high[i] - temperatures[i] >= 5.0 {
+            if temperatures[i] > self.high[i] {
+                self.high[i] = temperatures[i];
+                self.peak_at[i] = self.clock;
+            }
+            if leaning && self.high[i] - temperatures[i] >= PEAK_DIP_F {
+                self.below_s[i] += dt;
+            } else {
+                self.below_s[i] = 0.0;
+            }
+            if self.below_s[i] >= PEAK_SETTLE_S - 1e-9 {
                 self.found[i] = true;
-                detected += 1;
-                cylinder = i as i32;
+                confirmed[i] = true;
             }
         }
-        // A single observation cannot order two or more simultaneous
-        // crossings. Keep their measured peaks but omit ambiguous labels.
-        if detected == 1 && self.count == 0 {
-            self.first = cylinder;
+        // Two peaks at the same moment cannot be ordered: no label then.
+        let earliest = |pick: &[bool; 4], latest: bool| {
+            let mut best = -1;
+            let mut tied = false;
+            for i in 0..4 {
+                if !pick[i] {
+                    continue;
+                }
+                if best < 0 {
+                    best = i as i32;
+                    continue;
+                }
+                let (t, b) = (self.peak_at[i], self.peak_at[best as usize]);
+                if t == b {
+                    tied = true;
+                } else if (t > b) == latest {
+                    best = i as i32;
+                    tied = false;
+                }
+            }
+            if tied { -1 } else { best }
+        };
+        let detected = confirmed.iter().filter(|&&c| c).count() as i32;
+        if detected > 0 && self.count == 0 {
+            self.first = earliest(&confirmed, false);
         }
         self.count += detected;
-        if detected == 1 && self.count == 4 {
-            self.last = cylinder;
+        if detected > 0 && self.count == 4 {
+            self.last = earliest(&self.found, true);
         }
     }
 }

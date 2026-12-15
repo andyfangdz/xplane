@@ -29,6 +29,8 @@ pub struct ViewState {
     pub hit_regions: BTreeMap<u32, Rect>,
     /// Where each tab was drawn in the last frame.
     pub tab_regions: Vec<Rect>,
+    /// How far the body was scrolled down in the last frame, in points.
+    pub body_scroll: f32,
 }
 
 /// Gap between the runs of a line.
@@ -69,10 +71,11 @@ impl ViewState {
         egui::CentralPanel::default()
             .frame(frame.inner_margin(Margin::symmetric(MARGIN, 8)))
             .show(ui, |ui| {
-                egui::ScrollArea::vertical()
+                let body = egui::ScrollArea::vertical()
                     .id_salt(("sr20g6-body", page.tab))
                     .auto_shrink([false; 2])
                     .show(ui, |ui| self.blocks(ui, &page.body, "body"));
+                self.body_scroll = body.state.offset.y;
             });
     }
 

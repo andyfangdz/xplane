@@ -100,7 +100,7 @@ fn start_publishes_the_fields_and_commands() {
         Some(folder.file().as_path())
     );
     assert_eq!(board.entries()[0].key, "version");
-    assert_eq!(board.read(&rt, "version"), Some(123.0));
+    assert_eq!(board.read(&rt, "version"), Some(124.0));
     // The engine's own values come first; the electrical and systems values follow.
     assert_eq!(board.entries()[fields().len() - 1].key, "flaps_pct");
     assert!(board.len() > fields().len());
@@ -109,7 +109,7 @@ fn start_publishes_the_fields_and_commands() {
     assert!(rt.engine.wing.efficiency.bound());
     assert_eq!(
         sim.logged.borrow().last().map(String::as_str),
-        Some("[SR20 G6] Field Edition 1.23 loaded\n")
+        Some("[SR20 G6] Field Edition 1.24 loaded\n")
     );
 
     // A second start finds every name taken.
@@ -264,28 +264,228 @@ fn a_running_frame_drives_the_engine_and_publishes_it() {
 }
 
 #[test]
-fn pause_hands_back_but_keeps_the_sample() {
+fn pause_holds_everything_as_it_stands() {
     let folder = Folder::new("pause");
     let (mut rt, sim, _board) = started(&folder);
     running(&sim);
     flight_loop(&mut rt);
+    let written = rt.engine.written;
+    let hours = rt.flight.condition.hours;
+    let opening = sim.value("sim/flightmodel/engine/ENGN_thro_use").writes;
     sim.set_int("sim/time/paused", 0, 1);
-    flight_loop(&mut rt);
-
-    assert_eq!(rt.flight.active, 0.0);
-    assert_eq!(rt.flight.coupled, 0.0);
+    for _ in 0..10 {
+        flight_loop(&mut rt);
+    }
+    // Overrides, power limit and fuel map stay; nothing advances.
+    assert_eq!((rt.flight.active, rt.flight.coupled), (1.0, 1.0));
     assert!(rt.flight.have_sample);
     assert_eq!(
         sim.value("sim/operation/override/override_throttles").i[0],
-        0
+        1
     );
+    assert_eq!(sim.value(RATED_REF).f[0], written);
+    assert!(SFC.iter().all(|name| sim.value(name).f[0] != 4.0e-7));
+    assert_eq!(rt.flight.condition.hours, hours);
     assert_eq!(
-        sim.value("sim/operation/override/override_prop_pitch").i[0],
-        0
+        sim.value("sim/flightmodel/engine/ENGN_thro_use").writes,
+        opening
     );
-    assert_eq!(sim.value(RATED_REF).f[0], RATED as f32);
-    assert!(SFC.iter().all(|name| sim.value(name).f[0] == 4.0e-7));
-    assert_eq!(rt.engine.enrichment, 1.0);
+    // Resumed: the next frame carries on from the held state.
+    sim.set_int("sim/time/paused", 0, 0);
+    flight_loop(&mut rt);
+    assert_eq!(rt.flight.active, 1.0);
+    assert!(rt.flight.condition.hours > hours);
+}
+
+#[test]
+fn the_step_follows_simulated_time() {
+    let folder = Folder::new("speed");
+    let (mut rt, sim, _board) = started(&folder);
+    running(&sim);
+    flight_loop(&mut rt);
+    let at = |rt: &Runtime| rt.flight.condition.hours;
+    let before = at(&rt);
+    flight_loop(&mut rt);
+    let once = at(&rt) - before;
+    sim.set_float("sim/time/sim_speed_actual", 0, 4.0);
+    let before = at(&rt);
+    flight_loop(&mut rt);
+    let fourfold = at(&rt) - before;
+    assert!((fourfold / once - 4.0).abs() < 1e-6, "{once} {fourfold}");
+    // 0.05 s at 32x is 1.6 s: rejected as a hitch, without forgetting the flight.
+    sim.set_float("sim/time/sim_speed_actual", 0, 32.0);
+    flight_loop(&mut rt);
+    assert!(rt.flight.have_sample && rt.flight.active == 0.0);
+}
+
+#[test]
+fn the_running_clock_sets_the_step() {
+    let folder = Folder::new("clock");
+    let (mut rt, sim, _board) = started(&folder);
+    running(&sim);
+    let clock = "sim/time/total_running_time_sec";
+    sim.set_float(clock, 0, 100.0);
+    flight_loop(&mut rt);
+    let at = |rt: &Runtime| rt.flight.condition.hours * 3600.0;
+    // A slowed or accelerated simulator: 0.2 simulated seconds whatever
+    // the frame period says.
+    let before = at(&rt);
+    sim.set_float(clock, 0, 100.2);
+    flight_loop(&mut rt);
+    assert!(
+        (at(&rt) - before - 0.2).abs() < 1e-4,
+        "{}",
+        at(&rt) - before
+    );
+    // No simulated time: everything holds, nothing is released.
+    let written = rt.engine.written;
+    let before = at(&rt);
+    flight_loop(&mut rt);
+    assert_eq!(at(&rt), before);
+    assert_eq!(rt.engine.written, written);
+    assert!(rt.flight.have_sample && rt.flight.active == 1.0);
+}
+
+#[test]
+fn overrides_held_by_another_writer_leave_the_rest_running() {
+    let folder = Folder::new("overrides");
+    let (mut rt, sim, board) = started(&folder);
+    running(&sim);
+    sim.set_int("sim/operation/override/override_throttles", 0, 1);
+    flight_loop(&mut rt);
+    // The governor stands down; the power limit and fuel map still work.
+    assert_eq!((rt.flight.active, rt.flight.coupled), (1.0, 0.0));
+    assert_eq!(board.read(&rt, "conflict"), Some(1.0));
+    assert!(rt.engine.written != 0.0);
+    assert!(
+        sim.logged
+            .borrow()
+            .iter()
+            .any(|line| line.contains("throttle and propeller overrides"))
+    );
+    // Let go: two seconds later the plugin takes the overrides back.
+    sim.set_int("sim/operation/override/override_throttles", 0, 0);
+    for _ in 0..30 {
+        flight_loop(&mut rt);
+    }
+    assert_eq!(rt.flight.coupled, 0.0);
+    for _ in 0..20 {
+        flight_loop(&mut rt);
+    }
+    assert_eq!(rt.flight.coupled, 1.0);
+    assert_eq!(board.read(&rt, "conflict"), Some(0.0));
+    assert!(
+        sim.logged
+            .borrow()
+            .iter()
+            .any(|line| line.contains("let go"))
+    );
+}
+
+#[test]
+fn an_override_released_by_another_writer_frees_both_until_they_are_quiet() {
+    for taken in ["override_throttles", "override_prop_pitch"] {
+        let folder = Folder::new(taken);
+        let (mut rt, sim, _) = started(&folder);
+        running(&sim);
+        flight_loop(&mut rt);
+        assert_eq!(rt.flight.coupled, 1.0);
+        sim.set_int(&format!("sim/operation/override/{taken}"), 0, 0);
+        flight_loop(&mut rt);
+        assert_eq!((rt.flight.active, rt.flight.coupled), (1.0, 0.0));
+        for name in ["override_throttles", "override_prop_pitch"] {
+            let held = sim.value(&format!("sim/operation/override/{name}")).i[0];
+            assert_eq!(held, 0, "{name} left behind after {taken}");
+        }
+        for _ in 0..50 {
+            flight_loop(&mut rt);
+        }
+        assert_eq!(rt.flight.coupled, 1.0, "{taken}");
+    }
+}
+
+#[test]
+fn the_plugin_takes_back_only_the_engine_failure_it_raised() {
+    const FAILURE: &str = "sim/operation/failures/rel_engfai0";
+    let folder = Folder::new("seizure");
+    let (mut rt, sim, board) = started(&folder);
+    running(&sim);
+    sim.set_int(FAILURE, 0, 0);
+    models::bind(&mut rt);
+    flight_loop(&mut rt);
+    rt.engine.models.oil.seized = true;
+    flight_loop(&mut rt);
+    assert_eq!(sim.value(FAILURE).i[0], 6);
+    assert!(board.write(&mut rt, "enabled", 0.0));
+    assert_eq!(sim.value(FAILURE).i[0], 0);
+    // Somebody else's failure stays, through a disable and a new flight.
+    let (mut rt, sim, board) = started(&folder);
+    running(&sim);
+    sim.set_int(FAILURE, 0, 6);
+    models::bind(&mut rt);
+    flight_loop(&mut rt);
+    assert!(board.write(&mut rt, "enabled", 0.0));
+    message(&mut rt, Message::AirportLoaded);
+    assert_eq!(sim.value(FAILURE).i[0], 6);
+}
+
+#[test]
+fn only_the_oil_model_wears_the_engine_after_a_pump_failure() {
+    const LUBRICATION: &str = "sim/flightmodel/engine/ENGN_oil_lube_rat";
+    const PUMP: &str = "sim/operation/failures/rel_oilpmp0";
+    let folder = Folder::new("lubrication");
+    let (mut rt, sim, board) = started(&folder);
+    running(&sim);
+    sim.set_float(LUBRICATION, 0, 0.8);
+    models::bind(&mut rt);
+    // The simulator's own ratio is left alone while its pump works.
+    flight_loop(&mut rt);
+    assert_eq!(sim.value(LUBRICATION).f[0], 0.8);
+    sim.set_int(PUMP, 0, 6);
+    flight_loop(&mut rt);
+    assert_eq!(sim.value(LUBRICATION).f[0], 1.0);
+    // Switched off, the simulator's engine wears as it likes.
+    assert!(board.write(&mut rt, "enabled", 0.0));
+    sim.set_float(LUBRICATION, 0, 0.7);
+    flight_loop(&mut rt);
+    assert_eq!(sim.value(LUBRICATION).f[0], 0.7);
+}
+
+#[test]
+fn a_blocked_filter_closes_the_opening_and_alternate_air_restores_it() {
+    let folder = Folder::new("induction");
+    let (mut rt, sim, board) = started(&folder);
+    running(&sim);
+    sim.set_float("laminar/sr22/alt_air_pull", 0, 0.0);
+    assert!(board.write(&mut rt, "fault/induction_block", 1.0));
+    flight_loop(&mut rt);
+    let open = (0.8_f64 / 0.875) as f32;
+    let blocked = sim.value("sim/flightmodel/engine/ENGN_thro_use").f[0];
+    assert!((blocked - open * 0.15).abs() < 1e-5, "{blocked}");
+    sim.set_float("laminar/sr22/alt_air_pull", 0, 1.0);
+    flight_loop(&mut rt);
+    assert_eq!(sim.value("sim/flightmodel/engine/ENGN_thro_use").f[0], open);
+    assert_eq!(rt.flight.bypassed, 1.0);
+    assert_eq!(board.read(&rt, "alt_air"), Some(1.0));
+}
+
+#[test]
+fn a_dead_magneto_shows_on_its_side_only() {
+    let folder = Folder::new("magneto");
+    let (mut rt, sim, board) = started(&folder);
+    running(&sim);
+    sim.set_int("sim/cockpit2/engine/actuators/ignition_key", 0, 3);
+    assert!(board.write(&mut rt, "fault/magneto", 2.0));
+    flight_loop(&mut rt);
+    let both = rt.engine.written;
+    // Right magneto only: no cylinder fires on the plugin's side.
+    sim.set_int("sim/cockpit2/engine/actuators/ignition_key", 0, 1);
+    flight_loop(&mut rt);
+    assert_eq!(board.read(&rt, "dead_cylinders"), Some(4.0));
+    assert!(rt.engine.written < 0.05 * both);
+    sim.set_int("sim/cockpit2/engine/actuators/ignition_key", 0, 2);
+    flight_loop(&mut rt);
+    assert_eq!(board.read(&rt, "dead_cylinders"), Some(0.0));
 }
 
 #[test]
@@ -347,7 +547,7 @@ fn spare_columns_are_blanked_and_put_back() {
     display(&mut rt);
     let blank = SpareColumns::BLANK;
     assert_eq!(&sim.value(gauge).f[4..6], &[blank, blank]);
-    sim.set_int("sim/time/paused", 0, 1);
+    sim.set_int("sim/operation/prefs/replay_mode", 0, 1);
     flight_loop(&mut rt);
     assert_eq!(&sim.value(gauge).f[4..6], &[120.0, 121.0]);
     assert!(!rt.engine.head.applied);

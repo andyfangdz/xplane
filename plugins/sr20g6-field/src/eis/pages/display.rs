@@ -251,6 +251,22 @@ impl<'a> Pen<'a> {
         );
     }
 
+    /// Text from its left edge in the strike for `step`, its characters
+    /// `pitch` apart.
+    pub(super) fn spaced(&mut self, x: f32, y: f32, step: i32, pitch: f32, ink: Ink, text: &str) {
+        self.push(
+            self.layer,
+            ink,
+            Shape::Spaced {
+                x,
+                y: y.round(),
+                size: strike(step),
+                pitch,
+                text: text.to_owned(),
+            },
+        );
+    }
+
     /// Centred text.
     pub(super) fn label(&mut self, x: f32, y: f32, step: i32, ink: Ink, text: &str) {
         self.text_at(x, y, step, ink, text, Align::Center);

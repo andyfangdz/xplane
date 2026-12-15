@@ -1,15 +1,16 @@
 //! The corrections the plugin writes into the simulator's engine and airframe:
-//! the power limit, the fuel map, the propeller linkage, windmill friction,
+//! the power limit, the fuel map, the propeller linkage, friction with the airflow driving the engine,
 //! wing efficiency, the manifold-pressure reference and the spare cylinder
 //! columns of the stock engine page.
 use super::{matches, on};
 use crate::{
-    flight::{RATED, num},
+    flight::RATED,
     runtime::Runtime,
     sim::{Handle, Ref, Sim},
 };
 use sr20g6_core::{
     engine_health::governor_rate,
+    losses,
     num::{clamp, max, min},
     power::{self, Deck},
 };
@@ -78,7 +79,8 @@ pub(super) fn rating(rt: &mut Runtime, dt: f64, deck: &Deck) {
         flight.loss = clamp(
             flight.effects.power_loss + 0.012 * flight.effects.roughness * flight.phase.sin(),
             0.0,
-            0.96,
+            // A start the gate holds keeps 2 % (start.rs).
+            0.98,
         );
     }
     engine.written = (f64::from(engine.original) * flight.power_trim * (1.0 - flight.loss)) as f32;
@@ -102,11 +104,13 @@ pub struct FuelMap {
     pub owned: bool,
     /// Whether the map was unusable or changed by someone else.
     pub blocked: bool,
+    /// Whether `base` holds the map as the aircraft loaded it.
+    pub owned_once: bool,
     /// Trim that brings fuel flow onto the deck.
     pub trim: power::Trim,
 }
 
-fn fuel_points(rt: &Runtime) -> [Ref; 4] {
+pub(super) fn fuel_points(rt: &Runtime) -> [Ref; 4] {
     [
         rt.refs.power_lo,
         rt.refs.power_hi,
@@ -157,6 +161,7 @@ pub(super) fn fuel_map_update(rt: &mut Runtime, dt: f64, deck: &Deck) {
             rt.engine.fuel_map.base[n] = v;
         }
     }
+    rt.engine.fuel_map.owned_once = true;
     let flight = &rt.flight;
     let altitude_fraction = clamp((flight.pa - 2000.0) / 6000.0, 0.0, 1.0);
     // A linear ramp let 13 % of mixture travel raise power a great deal with
@@ -220,13 +225,28 @@ pub(super) fn linkage(rt: &mut Runtime, dt: f64) -> bool {
     if !(flight.lever >= 0.0 && flight.lever <= 1.01) {
         return false;
     }
+    let conflicts = &mut rt.engine.conflicts;
+    let held = refs.pitch_lock.integer(&*sim) != 0 || refs.throttle_lock.integer(&*sim) != 0;
     if !on(flight.coupled) {
         flight.pitch = f64::from(refs.blade.first(&*sim));
-        if !flight.pitch.is_finite()
-            || refs.pitch_lock.integer(&*sim) != 0
-            || refs.throttle_lock.integer(&*sim) != 0
-        {
+        if !flight.pitch.is_finite() {
             return false;
+        }
+        // Another writer holds the overrides: the governor stands down and
+        // the rest of the model keeps running on the simulator's own
+        // linkage. It takes them back once they have been free two seconds.
+        let quiet = &mut conflicts.quiet[0];
+        if held {
+            conflicts.overrides = true;
+            quiet.settled(false, dt);
+            return true;
+        }
+        if conflicts.overrides {
+            if !quiet.settled(true, dt) {
+                return true;
+            }
+            conflicts.overrides = false;
+            *quiet = Default::default();
         }
         sim.set_i(refs.throttle_lock.handle, 1);
         sim.set_i(refs.pitch_lock.handle, 1);
@@ -234,17 +254,26 @@ pub(super) fn linkage(rt: &mut Runtime, dt: f64) -> bool {
         rt.engine.last_rpm = flight.rpm;
     }
     if refs.pitch_lock.integer(&*sim) == 0 || refs.throttle_lock.integer(&*sim) == 0 {
-        return false;
+        // Someone else released an override the plugin held. Let go of the
+        // other one too: left behind, it would freeze its lever with nobody
+        // driving it, and would look like another writer's from then on.
+        sim.set_i(refs.pitch_lock.handle, 0);
+        sim.set_i(refs.throttle_lock.handle, 0);
+        flight.coupled = 0.0;
+        flight.governor = 0.0;
+        flight.butterfly = 0.0;
+        conflicts.overrides = true;
+        conflicts.quiet[0] = Default::default();
+        return true;
     }
     const DETENT: f64 = 0.875;
     flight.butterfly = min(flight.lever / DETENT, 1.0);
-    // An optional partial induction blockage limits the engine's effective
+    // Filter ice or a selected blockage limits the engine's effective
     // opening; the simulator's engine works out manifold pressure, speed and
-    // flow from it. It needs the aircraft's own alternate-air control.
-    let knob = !flight.air_knob.is_null();
-    flight.bypassed = num(on(flight.restricted) && knob && sim.get_f(flight.air_knob) >= 0.5);
-    if on(flight.restricted) && knob && !on(flight.bypassed) {
-        flight.butterfly *= 0.75;
+    // flow from it. Alternate air bypasses the filter (induction.rs).
+    let opening = rt.engine.models.induction.opening;
+    if opening > 0.0 {
+        flight.butterfly *= opening;
     }
     flight.governor = 2500.0 + 200.0 * clamp((flight.lever - DETENT) / (1.0 - DETENT), 0.0, 1.0);
     let rate =
@@ -279,9 +308,10 @@ pub(super) fn linkage(rt: &mut Runtime, dt: f64) -> bool {
     true
 }
 
-/// Engine pumping and friction loss, calibrated only in a windmilling
-/// descent. The simulator's stock 1.0 describes the donor IO-550, which keeps
-/// full control of torque, blade pitch, engine speed, thrust and drag.
+/// Engine pumping and friction loss while the airflow drives the propeller:
+/// with the engine dead in flight, idling with the throttle closed, and seized
+/// (`sr20g6_core::losses`). The simulator keeps full control of torque, blade
+/// pitch, engine speed, thrust and drag.
 #[derive(Clone, Debug)]
 pub struct Windmill {
     /// The friction ratio dataref, null when it is missing or read-only.
@@ -305,46 +335,57 @@ impl Default for Windmill {
     }
 }
 
-/// The friction ratio used while windmilling.
-pub const WINDMILL_RATIO: f32 = 0.380;
+/// The ratio this frame calls for, 1 to leave the simulator's own.
+fn wanted_loss(rt: &Runtime, live: bool) -> f64 {
+    let flight = &rt.flight;
+    if live && rt.engine.models.oil.seized {
+        losses::SEIZED
+    } else if !live || flight.cranking || flight.rpm.is_nan() || flight.rpm <= 500.0 {
+        1.0
+    } else if on(flight.running) {
+        losses::firing(flight.lever, flight.tas / 1.94384449, flight.rpm)
+    } else if rt.refs.on_ground.integer(&*rt.sim) != 0 || flight.gph > 0.01 {
+        1.0
+    } else {
+        losses::DEAD
+    }
+}
 
-/// Apply or withdraw the windmilling friction for this frame.
-#[allow(clippy::neg_cmp_op_on_partial_ord)]
+/// Apply or withdraw the friction ratio for this frame.
 pub(super) fn windmill_update(rt: &mut Runtime, live: bool) {
     let sim = rt.sim.clone();
-    let flight = &rt.flight;
-    let on_ground = rt.refs.on_ground.integer(&*sim);
+    let want = wanted_loss(rt, live) as f32;
     let mill = &mut rt.engine.windmill;
     if !mill.friction.bound() || mill.conflict_seen {
         return;
     }
+    let same = |a: f32, b: f32| (a - b).abs() < 0.0001_f32;
     let now = mill.friction.scalar(&*sim);
-    if mill.applied != 0.0 && !((now - WINDMILL_RATIO).abs() < 0.0001_f32) {
+    if mill.applied != 0.0 && !same(now, mill.applied as f32) {
         mill.applied = 0.0;
         mill.conflict_seen = true;
         return;
     }
-    if !live
-        || on(flight.running)
-        || flight.cranking
-        || on_ground != 0
-        || flight.rpm <= 500.0
-        || flight.gph > 0.01
-    {
+    if want == 1.0 {
         if mill.applied != 0.0 {
             sim.set_f(mill.friction.handle, mill.original);
         }
         mill.applied = 0.0;
         return;
     }
-    if mill.applied == 0.0 && (now - 1.0).abs() < 0.0001_f32 {
-        mill.original = now;
-        sim.set_f(mill.friction.handle, WINDMILL_RATIO);
-        if (mill.friction.scalar(&*sim) - WINDMILL_RATIO).abs() < 0.0001_f32 {
-            mill.applied = f64::from(WINDMILL_RATIO);
-        } else {
-            mill.conflict_seen = true;
+    if mill.applied == 0.0 {
+        // Only the aircraft's own value is replaced.
+        if !same(now, 1.0) {
+            return;
         }
+        mill.original = now;
+    }
+    sim.set_f(mill.friction.handle, want);
+    if same(mill.friction.scalar(&*sim), want) {
+        mill.applied = f64::from(want);
+    } else {
+        mill.applied = 0.0;
+        mill.conflict_seen = true;
     }
 }
 

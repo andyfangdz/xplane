@@ -4,11 +4,11 @@
 //! reaches the simulator only through `sim`. A test builds the same value
 //! around a simulator held in memory.
 use crate::{
-    breaker_panel, eis, electrics, engine,
+    airframe, breaker_panel, cas, eis, electrics, engine,
     flight::{Flight, Refs},
     instruments, panel,
     sim::Sim,
-    study,
+    standby, study,
 };
 use std::rc::Rc;
 
@@ -24,16 +24,22 @@ pub struct Runtime {
     pub engine: engine::State,
     /// Airspeed calibration and the stall-warning schedule.
     pub instruments: instruments::State,
+    /// Propeller installation loss and brake authority.
+    pub airframe: airframe::State,
     /// The engine-log window.
     pub panel: panel::State,
     /// The electrical network and what follows it in the simulator.
     pub electrics: electrics::State,
+    /// The MD302 standby module.
+    pub standby: standby::State,
     /// The systems window, ramp items, cabin and braking log.
     pub study: study::State,
     /// The circuit breaker window.
     pub cbpanel: breaker_panel::State,
     /// The engine and weight-and-balance pages on the displays.
     pub eis: eis::State,
+    /// The crew alerting system.
+    pub cas: cas::State,
 }
 
 impl Runtime {
@@ -45,11 +51,14 @@ impl Runtime {
             refs: Refs::default(),
             engine: engine::State::default(),
             instruments: instruments::State::default(),
+            airframe: airframe::State::default(),
             panel: panel::State::default(),
             electrics: electrics::State::default(),
+            standby: standby::State::default(),
             study: study::State::default(),
             cbpanel: breaker_panel::State::default(),
             eis: eis::State::default(),
+            cas: cas::State::default(),
         }
     }
 }

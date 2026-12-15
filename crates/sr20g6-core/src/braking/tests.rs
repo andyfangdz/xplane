@@ -1,4 +1,4 @@
-use super::{Phase, Recorder};
+use super::{Authority, Phase, Recorder};
 
 fn arm(r: &mut Recorder) {
     for _ in 0..30 {
@@ -106,4 +106,21 @@ fn main() {
     assert!(r.phase == Phase::Stopped && r.peak_skid == 0.0);
     assert!((r.roll_ft * 0.3048 - 256.0).abs() < 0.003);
     assert!((r.decel_mps2 - 2.0).abs() < 1e-10);
+}
+
+#[test]
+fn brake_authority_holds_static_and_fades_while_rolling() {
+    let a = Authority::default();
+    assert_eq!(a.coefficient(0.0), a.hold);
+    assert_eq!(a.coefficient(-0.2), a.hold);
+    assert_eq!(a.coefficient(3.0), a.rolling);
+    assert_eq!(a.coefficient(30.0), a.rolling);
+    let mid = a.coefficient(1.75);
+    assert!((mid - (a.hold + a.rolling) / 2.0).abs() < 1e-12);
+    assert!(a.coefficient(f64::NAN).is_nan());
+    let bad = Authority {
+        rolling: 0.9,
+        ..Authority::default()
+    };
+    assert!(bad.coefficient(10.0).is_nan());
 }

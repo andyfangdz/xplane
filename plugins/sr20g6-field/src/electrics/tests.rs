@@ -199,11 +199,11 @@ fn network_drives_the_simulator_and_leaves_others_alone() {
     }
     assert_eq!(
         r.board.len(),
-        4 * Breaker::COUNT + 2 * 2 + FAULT_COUNT + 2 * Node::COUNT + 48
+        4 * Breaker::COUNT + 2 * 2 + FAULT_COUNT + 2 * Node::COUNT + 48 + EQUIPMENT.len() + 2 + 8
     );
     assert_eq!(
         commands.entries.len(),
-        2 * Breaker::COUNT + PART_COUNT + FAULT_COUNT + 2
+        2 * Breaker::COUNT + PART_COUNT + FAULT_COUNT + 2 + standby::COMMANDS.len()
     );
 
     // Cold and dark. Nothing is claimed and the batteries are left alone.
@@ -436,7 +436,51 @@ fn network_drives_the_simulator_and_leaves_others_alone() {
                 && r.e().open_count == 0.0,
             "{path}"
         );
+        // A system needs every one of its breakers.
+        for &cb in consumer.also {
+            r.breaker(cb);
+            r.step(0.05);
+            assert!(r.sim.value(path).i[0] == 6, "{path} {cb:?}");
+            r.breaker(cb);
+            r.step(0.05);
+            assert!(r.sim.value(path).i[0] == 0, "{path} {cb:?}");
+        }
     }
+    // Every breaker reaches the simulator or is listed as inert with its
+    // reason, and the equipment list publishes every inert one.
+    for cb in Breaker::ALL {
+        let wired = r
+            .e()
+            .consumers
+            .iter()
+            .any(|c| c.breakers().any(|b| b == cb))
+            || matches!(
+                cb,
+                Breaker::Alt1Field
+                    | Breaker::Alt2Field
+                    | Breaker::Bat2
+                    | Breaker::Starter
+                    | Breaker::Landing
+                    | Breaker::StbyA
+                    | Breaker::StbyB
+                    | Breaker::EssPower
+                    | Breaker::Avionics
+                    | Breaker::Fan1
+                    | Breaker::Fan2
+            );
+        let inert = INERT.iter().any(|(b, _)| *b == cb);
+        assert!(wired != inert, "{cb:?}");
+        if inert {
+            assert!(EQUIPMENT.iter().any(|(_, b)| *b == cb), "{cb:?}");
+        }
+    }
+    // A cooling fan out lights its display's fan advisory input.
+    r.breaker(Breaker::Fan2);
+    r.step(0.05);
+    assert!(r.e().fan_fail == [1.0, 0.0] && r.board.read(&r.rt, "pfd_fan_powered") == Some(0.0));
+    r.breaker(Breaker::Fan2);
+    r.step(0.05);
+    assert!(r.e().fan_fail == [0.0, 0.0] && r.board.read(&r.rt, "pfd_fan_powered") == Some(1.0));
     // The avionics switch and breaker remove the avionics bus only.
     r.breaker(Breaker::Avionics);
     r.step(0.05);
@@ -688,13 +732,21 @@ fn network_drives_the_simulator_and_leaves_others_alone() {
     r.breaker(Breaker::StbyA);
     r.breaker(Breaker::StbyB);
     r.run(1.0, 0.05);
-    assert!(r.flag("rel_ss_ahz") == 0 && r.e().standby_min < 60.0 && r.e().standby_min > 59.9);
-    r.rt.electrics.standby_min = 0.01;
+    assert!(
+        r.flag("rel_ss_ahz") == 0
+            && r.rt.standby.model.on_battery()
+            && r.e().standby_min < 60.0
+            && r.e().standby_min > 59.9
+    );
+    r.rt.standby.model.charge = 0.0002;
     r.run(2.0, 0.05);
     assert!(r.flag("rel_ss_ahz") == 6 && r.flag("rel_ss_alt") == 6 && r.flag("rel_ss_asi") == 6);
     r.press(Action::ResetBreakers);
+    // Power back: five seconds of self test before it shows again.
     r.run(1.0, 0.05);
-    assert!(r.flag("rel_ss_ahz") == 0 && r.flag("rel_adc_comp") == 0 && r.owned_count() == 0);
+    assert!(r.flag("rel_ss_ahz") == 6 && r.flag("rel_adc_comp") == 0);
+    r.run(5.0, 0.05);
+    assert!(r.flag("rel_ss_ahz") == 0 && r.owned_count() == 0);
 
     // A flat BAT 1 with its switch on: the simulator's main buses follow.
     r.engine(false);
@@ -882,7 +934,7 @@ fn missing_datarefs_leave_the_network_unbound() {
     let (mut rt, sim) = testing::runtime();
     sim.missing
         .borrow_mut()
-        .push("sim/operation/failures/rel_ss_asi".to_owned());
+        .push("sim/operation/failures/rel_marker".to_owned());
     let mut board = Board::default();
     let mut commands = Commands::default();
     start(&mut rt, &mut board, &mut commands);
@@ -891,4 +943,16 @@ fn missing_datarefs_leave_the_network_unbound() {
         sim.logged.borrow().as_slice(),
         ["[SR20 G6] Electrical datarefs incomplete, bus simulation unavailable.\n"]
     );
+
+    // Without its own failure datarefs the standby module stays out; the
+    // network still runs.
+    let (mut rt, sim) = testing::runtime();
+    sim.missing
+        .borrow_mut()
+        .push("sim/operation/failures/rel_ss_asi".to_owned());
+    let mut board = Board::default();
+    let mut commands = Commands::default();
+    start(&mut rt, &mut board, &mut commands);
+    assert!(rt.electrics.bound && !rt.standby.bound && !board.has("standby_mode"));
+    step(&mut rt, 0.05);
 }

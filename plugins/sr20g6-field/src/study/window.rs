@@ -9,6 +9,7 @@ use crate::{
     runtime::Runtime,
 };
 use sr20g6_core::{
+    cas::{Id, Level},
     elec::{BREAKERS, FUSE_LABEL, NODE_LABEL, Node},
     num::max,
 };
@@ -36,6 +37,20 @@ pub const BARO_UP: u32 = 131;
 pub const BARO_SYNC: u32 = 132;
 /// First cabin air outlet.
 pub const OUTLET: u32 = 140;
+/// Acknowledge the crew alerts, or open and close the Alerts window.
+pub const CAS_ACK: u32 = 150;
+/// First practice fault, by message number in the alerting table.
+pub const CAS_PRACTICE: u32 = 160;
+/// Practice faults offered in the window: failures the aircraft cannot make
+/// on its own, and the flap overspeed for a short session.
+const PRACTICE: [Id; 6] = [
+    Id::Spin,
+    Id::OilTemp,
+    Id::PfdFanFail,
+    Id::MfdFanFail,
+    Id::FlapsOverspeed,
+    Id::TakeoffFlaps,
+];
 
 /// A number with a fixed count of decimals, as the C library prints it,
 /// including its spelling of NaN and infinity.
@@ -1030,76 +1045,96 @@ fn baro_usable(rt: &Runtime) -> bool {
     rt.eis.registered != 0.0 && (rt.electrics.volts[1] > 12.0 || rt.electrics.volts[2] > 12.0)
 }
 
+/// The crew alerting list, the same messages and order as the displays,
+/// with acknowledgement and the practice faults.
+fn crew_alerts(rt: &Runtime, enabled: bool, body: &mut Vec<Block>) {
+    let cas = &rt.cas.cas;
+    let level_word = |l: Level| match l {
+        Level::Warning => "WARNING",
+        Level::Caution => "CAUTION",
+        Level::Advisory => "ADVISORY",
+    };
+    body.push(Block::Heading(
+        text("CREW ALERTS", Tone::Cyan),
+        Some(text(
+            format!(
+                "{} warning   {} caution   {} advisory   {} new",
+                cas.count(Level::Warning),
+                cas.count(Level::Caution),
+                cas.count(Level::Advisory),
+                cas.unacked()
+            ),
+            Tone::White,
+        )),
+    ));
+    let rows: Vec<Vec<Text>> = if cas.lines().is_empty() {
+        vec![vec![text("No messages", Tone::Grey)]]
+    } else {
+        cas.lines()
+            .iter()
+            .map(|e| {
+                let tone = health(f64::from(e.level as u8));
+                vec![
+                    text(e.text(), tone),
+                    text(level_word(e.level), tone),
+                    text(if e.acked { "seen" } else { "NEW" }, Tone::White),
+                    text(e.sentence(), Tone::Grey),
+                ]
+            })
+            .collect()
+    };
+    body.push(Block::Table {
+        header: Vec::new(),
+        rows,
+    });
+    let (label, level, _) = cas.softkey();
+    let ack = Control::new(
+        CAS_ACK,
+        text(
+            if level.is_some() {
+                format!("Acknowledge {}", label.to_lowercase())
+            } else if cas.window {
+                "Close Alerts window".to_owned()
+            } else {
+                "Open Alerts window".to_owned()
+            },
+            level.map_or(Tone::Cyan, |l| health(f64::from(l as u8))),
+        ),
+    );
+    body.push(Block::Controls {
+        columns: 1,
+        items: vec![Some(ack.enabled(enabled))],
+    });
+    body.push(heading("PRACTICE FAULTS"));
+    body.push(Block::Controls {
+        columns: 3,
+        items: PRACTICE
+            .iter()
+            .map(|&id| {
+                let on = cas.practice[id.index()] != 0;
+                Some(
+                    Control::new(
+                        CAS_PRACTICE + id.index() as u32,
+                        text(id.spec().text, if on { Tone::Amber } else { Tone::White }),
+                    )
+                    .enabled(enabled),
+                )
+            })
+            .collect(),
+    });
+    body.push(Block::Note(text(
+        "Messages follow the aircraft's systems; a lost sensor drops only its own. Practice faults stand in for failures the simulator cannot make.",
+        Tone::Grey,
+    )));
+}
+
 fn alert_list(rt: &Runtime, body: &mut Vec<Block>) {
     let sim = &*rt.sim;
     let s = &rt.study;
     let a = &s.alerts;
     let eis = &rt.eis;
     let enabled = !click_blocked(rt);
-    body.push(Block::Heading(
-        text("SYSTEM ALERTS", Tone::Cyan),
-        Some(if s.online {
-            text("Sensor and circuit monitor", Tone::White)
-        } else {
-            text("Data unavailable", Tone::Amber)
-        }),
-    ));
-    const LABELS: [&str; 8] = [
-        "START ENGAGED",
-        "OIL PRESSURE",
-        "PITOT HEAT FAIL",
-        "PITOT HEAT REQD",
-        "FLAPS OVERSPEED",
-        "PARK BRAKE",
-        "BRAKE TEMP",
-        "CO LVL HIGH",
-    ];
-    let states = [
-        a.starter,
-        a.oil,
-        a.heat,
-        a.required,
-        a.overspeed,
-        a.park,
-        a.brake,
-        a.co,
-    ];
-    let mut rows = vec![Vec::new(); 4];
-    for (i, state) in states.into_iter().enumerate() {
-        let available = s.online
-            && !(i == 1 && eis.bad_oil_p)
-            && !(i == 3 && eis.bad_oat)
-            && !(i == 4 && eis.bad_adc);
-        let test = (i == 6 && s.brake_test != 0.0) || (i == 7 && s.co_test != 0.0);
-        let shown = if !available {
-            "NO DATA"
-        } else if state == 3.0 {
-            "WARNING"
-        } else if state == 2.0 {
-            "CAUTION"
-        } else if test {
-            "TEST"
-        } else {
-            "--"
-        };
-        let row = &mut rows[i / 2];
-        row.push(text(
-            LABELS[i],
-            if state != 0.0 {
-                health(state)
-            } else {
-                Tone::White
-            },
-        ));
-        row.push(text(
-            shown,
-            if available { health(state) } else { Tone::Grey },
-        ));
-    }
-    body.push(Block::Table {
-        header: Vec::new(),
-        rows,
-    });
+    crew_alerts(rt, enabled, body);
     body.push(Block::Gap);
     body.push(heading("SIMULATED SENSOR INPUTS"));
     let brake_f = if s.brake_test == 2.0 {
@@ -1175,6 +1210,18 @@ fn alert_list(rt: &Runtime, body: &mut Vec<Block>) {
         .map(|(id, label)| Some(Control::new(id, text(label, Tone::Cyan)).enabled(baro)))
         .to_vec(),
     });
+    if rt.standby.bound {
+        let m = &rt.standby.model;
+        let tone = if !m.showing() || m.low_battery() {
+            Tone::Amber
+        } else {
+            Tone::Grey
+        };
+        body.push(Block::Note(text(
+            format!("MD302  {}", crate::standby::describe(rt)),
+            tone,
+        )));
+    }
     body.push(Block::Gap);
     body.push(heading("CABIN AIR"));
     body.push(one(
@@ -1306,7 +1353,15 @@ pub fn apply(rt: &mut Runtime, action: view::Action) {
         // Walkaround items and the intake test check their own conditions.
         4..=13 => operate(rt, id as i32),
         _ if click_blocked(rt) => {}
+        CAS_ACK => {
+            crate::cas::press(rt);
+        }
         23..=25 => operate(rt, id as i32),
+        _ if (CAS_PRACTICE..CAS_PRACTICE + sr20g6_core::cas::COUNT as u32).contains(&id) => {
+            rt.cas
+                .cas
+                .toggle_practice(Id::ALL[(id - CAS_PRACTICE) as usize]);
+        }
         _ if (FAULT..FAULT + FAULT_LABEL.len() as u32).contains(&id) => {
             let state = &mut rt.electrics.fault[(id - FAULT) as usize];
             *state = if *state != 0.0 { 0.0 } else { 1.0 };
