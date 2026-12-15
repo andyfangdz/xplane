@@ -365,10 +365,15 @@ wait 1
 {shows(('PARK BRAKE', C))}
 expect @cas_softkey 2 2
 {chimes(0)}
+expect @cas_window 0 0
 cmd @cas_ack
 wait 0.2
 {shows(('PARK BRAKE', C, True))}
 expect @cas_softkey 0 0
+expect @cas_window 1 1
+cmd @cas_ack
+wait 0.2
+expect @cas_window 0 0
 cmd @cb_fan2
 wait 1
 {shows(('PFD FAN FAIL', A), ('PARK BRAKE', C, True))}
@@ -390,17 +395,21 @@ wait 0.2
 {shows(('AVIONICS OFF', C), ('PFD FAN FAIL', A), ('CO LVL HIGH', W, True), ('PARK BRAKE', C, True))}
 expect @cas_softkey 2 2
 expect @cas_unacked 2 2
+expect @cas_window 1 1
 cmd @cas_ack
+wait 0.2
+expect @cas_unacked 1 1
+expect @cas_window 1 1
 cmd @cas_ack
 wait 0.2
 {shows(('CO LVL HIGH', W, True), ('AVIONICS OFF', C, True), ('PARK BRAKE', C, True), ('PFD FAN FAIL', A, True))}
-expect @cas_window 0 0
-cmd @cas_ack
-wait 0.2
 expect @cas_window 1 1
 cmd @cas_ack
 wait 0.2
 expect @cas_window 0 0
+cmd @cas_ack
+wait 0.2
+expect @cas_window 1 1
 wait 10
 expect @cas_chimes 5 6
 """)
@@ -471,14 +480,11 @@ wait 1
 draw warm.json
 wait 0.5
 draw normal.json
-cmd sim/GPS/g1000n1_softkey12
-wait 0.5
-expect @cas_unacked 0 0
 expect @cas_window 0 0
-draw seen.json
 cmd sim/GPS/g1000n1_softkey12
 set {OVERLAY} 1
 wait 0.5
+expect @cas_unacked 0 0
 expect @cas_window 1 1
 expect @cas_cursor 0 0
 draw window.json
@@ -489,15 +495,13 @@ cmd sim/GPS/g1000n1_fms_outer_down
 wait 0.2
 expect @cas_cursor 0 0
 cmd sim/GPS/g1000n1_softkey12
-wait 0.2
+set {OVERLAY} 0
+wait 0.5
 expect @cas_window 0 0
+draw seen.json
 cmd sim/GPS/g1000n1_fms_inner_up
 wait 0.2
 expect @cas_cursor 0 0
-cmd sim/GPS/g1000n1_softkey12
-set {OVERLAY} 0
-wait 0.2
-expect @cas_window 0 0
 cmd sim/GPS/g1000n1_softkey12
 set {OVERLAY} 1
 wait 0.5
@@ -519,6 +523,7 @@ draw beside.json
         for line in ("PARK BRAKE - Parking brake", "is set.", "STALL WARN FAIL - Stall", "warning is inoperative."):
             r.need(line in window, f"the Alerts window lacks {line!r}: {window[:30]}")
             r.need(line not in normal, f"{line!r} shows without the Alerts window")
+            r.need(line not in r.texts("seen.json", "6"), f"{line!r} stays after the Alerts window closed")
     r = run(host, "draw_reversion", f"""
 set {BACKUP}[0] 1
 set {BACKUP}[1] 1

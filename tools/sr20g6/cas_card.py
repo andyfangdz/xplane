@@ -8,7 +8,8 @@ warning. The flap overspeed is a practice fault; START ENGAGED is proved in the
 headless host (the Web API holds a command for at most a few seconds). Each step checks the text,
 level, order, acknowledgement and the chime count, and pictures of the pilot
 display show the message window and the Alerts window in normal and reversionary
-mode and beside one of the simulator's own windows. Pass --acf for a
+mode and beside one of the simulator's own windows. One press of the softkey
+must acknowledge and open the Alerts window, the next close it. Pass --acf for a
 trial copy. Ends running with the engine stopped; the breakers, fuel and displays restored.
 
 Hidden sessions run without sound: the chime count is the plugin's own
@@ -133,13 +134,26 @@ class Card:
         got = find(s["lines"], name)
         self.need(label, got == (level, not new), f"{name} expected {(level, not new)}, got {got}")
 
+    def window(self, label, s, ours, simulator):
+        got = s["cas_window"], s["overlay"]
+        self.need(label, got == (ours, simulator),
+                  f"Alerts window and the simulator's: {got}, expected {(ours, simulator)}")
+
     def ack_all(self, label):
+        """Acknowledge everything, which leaves the Alerts window open, then close it."""
+        pressed = False
         for _ in range(4):
             if not self.api.get_scalar(t.MOD + "cas_unacked"):
                 break
             self.send(t.MOD + "cas_ack")
+            pressed = True
         s = self.read(label, .5)
         self.need(label, s["cas_unacked"] == 0 and s["cas_softkey"] == 0, "acknowledge left new messages")
+        if pressed:
+            self.window(label, s, 1, 1)
+        if s["cas_window"]:
+            self.send(t.MOD + "cas_ack")
+            self.window(label, self.read(label + "_closed", .5), 0, 0)
         return s
 
     def shot(self, label, window=PFD):
@@ -181,12 +195,20 @@ def drill(c):
     c.need("stall_open", s["cas_softkey"] == CAUTION, "softkey does not annunciate CAUTION")
     c.need("stall_open", s["cas_chimes"] == chimes + 1, f"caution chimes {s['cas_chimes'] - chimes}, expected 1")
     c.shot("pfd_caution")
-    # The X1000's own softkey 12 acknowledges while the window is on the PFD.
+    # One press of the X1000's own softkey 12 acknowledges and opens the Alerts
+    # window over the simulator's; the next closes both.
+    c.window("stall_open", s, 0, 0)
     c.send(SOFTKEY)
     s = c.read("softkey_ack", .5)
     c.expect("softkey_ack", s, "STALL WARN FAIL", CAUTION, new=False)
-    c.need("softkey_ack", s["cas_window"] == 0, "the softkey opened the Alerts window instead of acknowledging")
-    chimes = c.ack_all("stall_seen")["cas_chimes"]
+    c.need("softkey_ack", s["cas_unacked"] == 0 and s["cas_softkey"] == 0, "the softkey still flashes")
+    c.window("softkey_ack", s, 1, 1)
+    c.shot("pfd_first_press")
+    c.send(SOFTKEY)
+    s = c.read("softkey_close", .5)
+    c.window("softkey_close", s, 0, 0)
+    c.shot("pfd_second_press")
+    chimes = s["cas_chimes"]
 
     # A warning repeats its chime until acknowledged.
     c.fuel(24, 12)
@@ -199,6 +221,8 @@ def drill(c):
     c.send(t.MOD + "cas_ack")
     s = c.read("imbalance_seen", .5)
     c.expect("imbalance_seen", s, "FUEL IMBALANCE", WARNING, new=False)
+    c.window("imbalance_seen", s, 1, 1)
+    c.send(t.MOD + "cas_ack")
     chimes = s["cas_chimes"]
     s = c.read("imbalance_quiet", 5)
     c.need("imbalance_quiet", s["cas_chimes"] == chimes, "chime repeated after acknowledgement")
@@ -221,40 +245,36 @@ def drill(c):
     c.send(t.MOD + "cb_alt2")
     c.ack_all("alt2_seen")
 
-
-    # A practice fault.
-    c.api.set_dataref(REFS["cas_practice"], number("FLAPS OVERSPEED"))
-    s = c.read("practice", 1)
-    c.expect("practice", s, "FLAPS OVERSPEED", CAUTION)
-    c.api.set_dataref(REFS["cas_practice"], number("FLAPS OVERSPEED"))
-    chimes = c.ack_all("practice_seen")["cas_chimes"]
-
-    # The Alerts window: ALERTS opens it once everything is seen, the FMS knob
-    # moves its cursor, the next press shows the simulator's own messages and
-    # the one after closes those.
+    # The Alerts window with everything seen: ALERTS opens it and the FMS knob
+    # moves its cursor.
     c.send(SOFTKEY)
     s = c.read("window", .5)
-    c.need("window", (s["cas_window"], s["overlay"]) == (1, 1), "Alerts window did not open over the simulator's")
+    c.window("window", s, 1, 1)
     c.shot("pfd_alerts_window")
     c.send(KNOB, KNOB, KNOB)
     s = c.read("scrolled", .5)
     c.need("scrolled", s["cas_cursor"] == min(3, len(s["lines"]) - 1), f"cursor at {s['cas_cursor']}")
     c.shot("pfd_alerts_scrolled")
+    # A practice fault while it is open: the press acknowledges and leaves it open.
+    c.api.set_dataref(REFS["cas_practice"], number("FLAPS OVERSPEED"))
+    s = c.read("practice", 1)
+    c.expect("practice", s, "FLAPS OVERSPEED", CAUTION)
+    c.window("practice", s, 1, 1)
     c.send(SOFTKEY)
-    s = c.read("simulator_messages", .5)
-    c.need("simulator_messages", (s["cas_window"], s["overlay"]) == (0, 1), "the simulator's messages do not show")
-    c.shot("pfd_simulator_messages")
-    # Another of its windows takes the place of ours and leaves the messages.
-    c.send(SOFTKEY, t.MOD + "cas_ack")
-    s = c.read("window_again", .5)
-    c.need("window_again", (s["cas_window"], s["overlay"]) == (1, 1), "cas_ack did not open the Alerts window")
+    s = c.read("practice_seen", .5)
+    c.expect("practice_seen", s, "FLAPS OVERSPEED", CAUTION, new=False)
+    c.window("practice_seen", s, 1, 1)
+    c.api.set_dataref(REFS["cas_practice"], number("FLAPS OVERSPEED"))
+    # Another of the simulator's windows takes the place of ours and leaves the
+    # messages; a press takes the place back.
     c.send(NEAREST)
     s = c.read("nearest", .5)
-    c.need("nearest", s["cas_window"] == 0 and s["overlay"] == 3, "NRST did not replace the Alerts window")
+    c.window("nearest", s, 0, 3)
     c.shot("pfd_nearest")
-    c.send(NEAREST)
-    s = c.read("window_closed", .5)
-    c.need("window_closed", (s["cas_window"], s["overlay"]) == (0, 0), "a window stayed open")
+    c.send(SOFTKEY)
+    c.window("window_back", c.read("window_back", .5), 1, 1)
+    c.send(SOFTKEY)
+    c.window("window_closed", c.read("window_closed", .5), 0, 0)
 
     # Reversion: the window stays on the pilot display.
     c.fuel(5, 12)

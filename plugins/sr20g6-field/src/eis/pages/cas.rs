@@ -288,8 +288,10 @@ mod tests {
             ..Sample::default()
         };
         cas.update(0.1, &s);
-        cas.press();
-        cas.press();
+        for _ in 0..3 {
+            cas.press(); // the caution, the advisory, the window closed
+        }
+        assert!(!cas.window);
         s.co = 3.0;
         s.alt = [2.0, 0.0];
         cas.update(0.1, &s);
@@ -353,10 +355,10 @@ mod tests {
     #[test]
     fn alerts_window_lists_names_and_sentences_under_a_moving_cursor() {
         let mut rt = busy();
-        for _ in 0..3 {
+        for _ in 0..2 {
             rt.cas.cas.press();
         }
-        assert!(rt.cas.cas.window);
+        assert!(rt.cas.cas.window && rt.cas.cas.unacked() == 0);
         let c = render(&mut rt, true, View::Power).unwrap();
         assert_eq!(c.extra[2], ALERTS);
         let t = texts(&c);
@@ -451,7 +453,6 @@ mod tests {
         rt.cas.cas.update(0.6, &s);
         save("normal_dark", &mut rt, View::Power);
         save("backup", &mut rt, View::BackupStrip);
-        rt.cas.cas.press();
         rt.cas.cas.press();
         rt.cas.cas.press();
         save("window", &mut rt, View::Power);

@@ -19,7 +19,7 @@ See the [1.19 systems guide and verification record](study-1.19.md) for tested c
 
 The [cockpit guide](avionics.md) shows the selector release, alternate air and static controls, yoke switches and TO/GA. Use the raised release before selecting either fuel OFF position. The [CAPS controls](caps.md) now include a pin, cover and handle. Use a disposable flight for failure and deployment practice.
 
-The PFD shows the [crew alerting window](cas.md) beside the lower altimeter: warnings red, cautions yellow, advisories white, new messages flashing until **ALERTS** (softkey 12, or `sr20g6/field/cas_ack`) acknowledges them, with a synthesised double chime. Press **ALERTS** again for the Alerts window, which the FMS knob scrolls, again for the simulator's own messages and again to close.
+The PFD shows the [crew alerting window](cas.md) beside the lower altimeter: warnings red, cautions yellow, advisories white, new messages flashing, with a synthesised double chime, until **ALERTS** (softkey 12, or `sr20g6/field/cas_ack`) acknowledges them. That press also opens the Alerts window, which the FMS knob scrolls; the next press closes it. With no aircraft message listed the key shows the simulator's own messages.
 
 Press **ENGINE** on the MFD to open the [Perspective+ engine page](eis.md). **DCLTR** hides normal temperature data. **ASSIST** highlights the exhaust gas temperature peaks while leaning. Press **ENGINE** again to return to the map. Use **Plugins → SR20 G6 → Toggle four-cylinder MFD engine instruments** to compare the underlying X1000 page. The [airspeed installation model](airspeed.md) covers both static sources.
 

@@ -122,6 +122,8 @@ class Card(sc.Card):
             if not self.api.get_scalar(t.MOD + "cas_unacked"):
                 break
             self.cmd(t.MOD + "cas_ack")
+        if self.api.get_scalar(t.MOD + "cas_window"):
+            self.cmd(t.MOD + "cas_ack")  # the first press also opened the Alerts window
         s, names = self.stage("takeoff_check", 3, shot=True)
         self.need(not names - ALLOWED, f"messages at the takeoff check: {sorted(names - ALLOWED)}")
         self.need(not s["conflict"] and not s["breakers_open"], "conflict or open breaker at the takeoff check")

@@ -108,14 +108,20 @@ reproduced.
   newest first. Up to 22 lines fit below the title bar; more stay in the
   list and the Alerts window.
 * A new message flashes (inverse, 1 Hz) and softkey 12 flashes WARNING,
-  CAUTION or ADVISORY for the most urgent new level. A press acknowledges
-  every new message of that level and opens nothing. The Perspective+ guide
-  says both that a press only acknowledges and that a caution's or advisory's
-  press opens the window; the first reading is used for every level.
-* With nothing new the key reads ALERTS. A press opens the Alerts window, the
-  next shows the X1000's own messages in the same place, the one after closes
-  that. The real unit has one list. Here the X1000 keeps airspace and database
-  messages of its own that no dataref gives, so its window opens under ours.
+  CAUTION or ADVISORY for the most urgent new level. One press acknowledges
+  every new message of that level and opens the Alerts window, its cursor on
+  the newest of them. While another level still flashes the next press
+  acknowledges that one and the window stays open.
+* With nothing new the key reads ALERTS and a press closes the window, or
+  opens it again.
+* The Perspective+ guide's table of levels says a caution's and an advisory's
+  press opens the window (1.24 only acknowledged, which is how its overview
+  and the older guides read). For a warning it mentions only the
+  acknowledgement; the window opens for it too, at the owner's request.
+* The X1000's own Alerts window opens and closes with ours, underneath. It
+  holds airspace and database messages that no dataref gives, so they are not
+  in our list: with no aircraft message listed the key is the X1000's alone
+  and shows them. The real unit has one list.
 * The pilot display's FMS knob, either ring, moves the Alerts window's cursor
   while the window is open. The cursor stays with its message as the list
   changes.
@@ -139,7 +145,7 @@ reproduced.
 Where it shows: the pilot display in normal and reversionary mode, and the
 MFD in reversion when the pilot display is dark. While the window is drawn on
 the pilot display the plugin answers `sim/GPS/g1000n1_softkey12` first and
-passes on the presses that open or close the X1000's window, and takes
+passes on the presses that open or close a window, and takes
 `g1000n1_fms_inner/outer_up/down` while the Alerts window is open. With no
 message listed both are the X1000's alone. On the MFD-only case the MFD softkey belongs to
 the engine pages: acknowledge with `sr20g6/field/cas_ack`.
@@ -190,6 +196,7 @@ empty). Command `cas_ack` presses ALERTS.
   loads an idling aircraft at KCDW and makes messages through real causes
   (AVIONICS FAN 2 and STALL WARNING breakers, a fuel imbalance then low fuel,
   the ALT 2 breaker pulled, the engine stopped), one practice
-  fault, scrolls the Alerts window, steps on to the simulator's messages and
-  to NRST, and pictures the PFD at each stage in normal and reversionary mode.
+  fault, checks that one press acknowledges and opens the Alerts window and the
+  next closes it, scrolls it, swaps it with NRST and back, and pictures the PFD
+  at each stage in normal and reversionary mode.
   Results in `cas.json`.

@@ -672,7 +672,8 @@ impl Entry {
 /// What a press of the ALERTS softkey did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Press {
-    /// Acknowledged every unacknowledged message of this level.
+    /// Acknowledged every unacknowledged message of this level. The Alerts
+    /// window is open after it.
     Acknowledged(Level),
     /// Opened or closed the Alerts window.
     Window(bool),
@@ -943,14 +944,21 @@ impl Cas {
     }
 
     /// Press the ALERTS softkey: acknowledge the most urgent unacknowledged
-    /// level, or with nothing to acknowledge open or close the window. The
+    /// level and open the window on its newest message, or with nothing to
+    /// acknowledge open or close the window. A window already open stays open
+    /// and keeps its cursor while there is something to acknowledge. The
     /// window only opens on a list with messages.
     pub fn press(&mut self) -> Press {
         if let Some(level) = self.pending_level() {
+            if !self.window {
+                let new = self.entries.iter().find(|e| !e.acked);
+                self.selected = new.map(|e| e.id);
+            }
             for e in self.entries.iter_mut().filter(|e| e.level == level) {
                 e.acked = true;
             }
             self.sort();
+            self.window = true;
             Press::Acknowledged(level)
         } else {
             self.window = !self.window && !self.entries.is_empty();

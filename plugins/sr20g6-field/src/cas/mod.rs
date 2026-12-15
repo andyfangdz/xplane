@@ -14,7 +14,7 @@ use crate::{
     sim::Ref,
 };
 use sr20g6_core::{
-    cas::{COUNT, Cas, Id, Level, Press, Sample},
+    cas::{COUNT, Cas, Id, Level, Sample},
     eis::limits::{self, Band},
     elec::Breaker,
 };
@@ -205,16 +205,19 @@ fn stock_open(rt: &Runtime) -> bool {
 /// Press of the pilot display's ALERTS softkey while the alerting window is
 /// drawn there. True when the simulator should act on the press too.
 ///
-/// The simulator keeps messages of its own, such as airspace ahead, which no
-/// dataref gives. Its window therefore opens under ours, in the same place,
-/// and shows when ours closes: with every message seen, presses show the
-/// aircraft's messages, then the simulator's, then neither.
+/// Its own Alerts window opens and closes with ours, underneath and in the
+/// same place: the simulator then puts away whatever else it had open there,
+/// and closing ours does not uncover it. With no message of the aircraft's
+/// the key is the simulator's alone and shows the messages it keeps itself,
+/// such as airspace ahead, which no dataref gives.
 pub fn key(rt: &mut Runtime) -> bool {
-    let cas = &rt.cas.cas;
-    if cas.pending_level().is_none() && !cas.window && (cas.lines().is_empty() || stock_open(rt)) {
+    if rt.cas.cas.lines().is_empty() {
         return true;
     }
-    matches!(rt.cas.cas.press(), Press::Window(true))
+    let was = rt.cas.cas.window;
+    rt.cas.cas.press();
+    let open = rt.cas.cas.window;
+    open != was && open != stock_open(rt)
 }
 
 /// The acknowledge command and the Systems window's button: the same as the
@@ -286,7 +289,7 @@ pub fn start(rt: &mut Runtime, board: &mut Board, commands: &mut Commands) -> bo
     rt.cas.stall.bind(&*sim);
     commands.add(
         "cas_ack",
-        "Crew alerts: acknowledge, or open the Alerts window",
+        "Crew alerts: acknowledge and open the Alerts window, or close it",
         Action::Study(BUTTON),
         false,
     );

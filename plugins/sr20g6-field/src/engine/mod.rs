@@ -821,7 +821,7 @@ pub fn start(
     if !rt.instruments.available {
         sim.log("[SR20 G6] Native airspeed calibration retained.\n");
     }
-    sim.log("[SR20 G6] Field Edition 1.24 loaded\n");
+    sim.log("[SR20 G6] Field Edition 1.25 loaded\n");
     true
 }
 

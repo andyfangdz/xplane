@@ -158,7 +158,7 @@ fn two_seen() -> (Runtime, std::rc::Rc<crate::sim::fake::FakeSim>) {
 const OVERLAY: &str = "sim/cockpit/g1000/g1000_n1_overlay";
 
 #[test]
-fn softkey_shows_our_messages_then_the_simulators_then_neither() {
+fn softkey_opens_and_closes_both_alerts_windows_together() {
     let (mut rt, sim) = two_seen();
     // Opening ours lets the simulator open its own window underneath.
     assert!(key(&mut rt) && rt.cas.cas.window);
@@ -169,22 +169,41 @@ fn softkey_shows_our_messages_then_the_simulators_then_neither() {
     );
     sim.set_int(OVERLAY, 0, 1);
     hold(&mut rt);
-    // The second press only closes ours.
-    assert!(!key(&mut rt) && !rt.cas.cas.window);
-    hold(&mut rt);
-    // The third closes the simulator's.
+    // The second press closes both.
     assert!(key(&mut rt) && !rt.cas.cas.window);
     sim.set_int(OVERLAY, 0, 0);
     hold(&mut rt);
     // With nothing listed the key is the simulator's alone.
-    rt.cas.cas.update(0.1, &Sample::default());
-    assert!(key(&mut rt) && !rt.cas.cas.window);
-    // A new message is acknowledged without opening anything.
     rt.cas.cas.update(1.0, &Sample::default());
+    assert!(key(&mut rt) && !rt.cas.cas.window);
+    sim.set_int(OVERLAY, 0, 1);
+    hold(&mut rt);
+    // A new message: one press acknowledges it and opens ours over the
+    // simulator's window, which is open already.
     rt.cas.cas.toggle_practice(Id::Spin);
     rt.cas.cas.update(0.1, &Sample::default());
-    assert!(!key(&mut rt) && !rt.cas.cas.window);
+    assert!(!key(&mut rt) && rt.cas.cas.window);
     assert_eq!(rt.cas.cas.unacked(), 0);
+    hold(&mut rt);
+    // Another one while it is open is only acknowledged.
+    rt.cas.cas.toggle_practice(Id::ParkBrake);
+    rt.cas.cas.update(0.1, &Sample::default());
+    assert!(!key(&mut rt) && rt.cas.cas.window);
+    assert_eq!(rt.cas.cas.unacked(), 0);
+    assert!(key(&mut rt) && !rt.cas.cas.window);
+}
+
+#[test]
+fn a_press_takes_over_from_another_window_of_the_simulators() {
+    let (mut rt, sim) = two_seen();
+    sim.set_int(OVERLAY, 0, 3);
+    hold(&mut rt);
+    assert!(key(&mut rt) && rt.cas.cas.window);
+    hold(&mut rt);
+    assert!(rt.cas.cas.window, "until the simulator has changed its own");
+    sim.set_int(OVERLAY, 0, 1);
+    hold(&mut rt);
+    assert!(rt.cas.cas.window && rt.cas.under);
 }
 
 #[test]
@@ -208,14 +227,15 @@ fn acknowledge_command_works_like_the_softkey() {
     assert!(rt.cas.cas.window);
     let sent = sim.pressed.borrow().clone();
     assert_eq!(sent, [SOFTKEY]);
+    sim.set_int(OVERLAY, 0, 1);
     press(&mut rt);
     assert!(!rt.cas.cas.window);
-    assert_eq!(sim.pressed.borrow().len(), 1);
+    assert_eq!(sim.pressed.borrow().len(), 2);
     // On the multifunction display alone the simulator has no such window.
     rt.cas.on_pfd = false;
     press(&mut rt);
     assert!(rt.cas.cas.window);
-    assert_eq!(sim.pressed.borrow().len(), 1);
+    assert_eq!(sim.pressed.borrow().len(), 2);
 }
 
 #[test]

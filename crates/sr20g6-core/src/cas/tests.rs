@@ -350,8 +350,10 @@ fn order_groups_by_level_newest_first_then_acknowledged() {
     assert_eq!(cas.unacked(), 4);
     assert_eq!(cas.softkey().0, "WARNING");
     assert_eq!(cas.press(), Press::Acknowledged(W));
+    assert!(cas.window);
     assert_eq!(cas.softkey().0, "CAUTION");
     assert_eq!(cas.press(), Press::Acknowledged(C));
+    assert!(cas.window, "more to acknowledge keeps the window open");
     // A new caution goes above the acknowledged ones.
     s.batt = 2.0;
     cas.update(0.1, &s);
@@ -372,8 +374,9 @@ fn order_groups_by_level_newest_first_then_acknowledged() {
     assert_eq!(cas.press(), Press::Acknowledged(A));
     // Lit while messages are listed, window open or not.
     assert_eq!(cas.softkey(), ("ALERTS", None, true));
-    assert_eq!(cas.press(), Press::Window(true));
+    assert_eq!(cas.press(), Press::Window(false));
     assert_eq!(cas.softkey(), ("ALERTS", None, true));
+    assert_eq!(cas.press(), Press::Window(true));
     assert_eq!(cas.press(), Press::Window(false));
     assert_eq!((cas.count(W), cas.count(C), cas.count(A)), (1, 3, 1));
 }
@@ -398,7 +401,6 @@ fn cleared_messages_leave_and_higher_levels_come_back_new() {
     // Power off clears the list and the window.
     s.co = 3.0;
     cas.update(0.1, &s);
-    cas.press();
     cas.press();
     assert!(cas.window);
     s.powered = false;
@@ -613,8 +615,8 @@ fn the_window_needs_a_message_and_its_cursor_follows_one() {
         ..Sample::default()
     };
     cas.update(0.1, &s);
-    cas.press();
-    assert_eq!(cas.press(), Press::Window(true));
+    assert_eq!(cas.press(), Press::Acknowledged(C));
+    assert!(cas.window);
     assert_eq!(cas.cursor(), 0);
     cas.scroll(-1);
     assert_eq!(cas.cursor(), 0);
@@ -638,6 +640,31 @@ fn the_window_needs_a_message_and_its_cursor_follows_one() {
     assert!(cas.window);
     cas.update(0.1, &Sample::default());
     assert!(!cas.window, "an empty list closes the window");
+}
+
+#[test]
+fn one_press_acknowledges_and_opens_and_the_next_closes() {
+    let mut cas = awake();
+    let mut s = Sample {
+        co: 3.0,
+        ..Sample::default()
+    };
+    cas.update(0.1, &s);
+    assert_eq!(cas.press(), Press::Acknowledged(W));
+    assert_eq!((cas.unacked(), cas.window), (0, true));
+    assert_eq!(cas.press(), Press::Window(false));
+    // Below the warning already seen, the cursor opens on the new message.
+    s.park = 2.0;
+    cas.update(0.1, &s);
+    assert_eq!(cas.press(), Press::Acknowledged(C));
+    assert_eq!((cas.window, cas.cursor()), (true, 1));
+    assert_eq!(cas.lines()[1].id, Id::ParkBrake);
+    // New while the window is open: acknowledged, window and cursor stay.
+    s.fan[0] = 0.0;
+    cas.update(0.1, &s);
+    assert_eq!(cas.press(), Press::Acknowledged(A));
+    assert_eq!((cas.window, cas.cursor()), (true, 1));
+    assert_eq!(cas.press(), Press::Window(false));
 }
 
 #[test]
