@@ -100,6 +100,19 @@ class PhysicalModel(unittest.TestCase):
             self.assertAlmostEqual(fields[f"acf/_{trim}_acft_{sign}_trim_rat"] * travel, authority)
         self.assertEqual([fields[f"acf/_flap1_dn/{i}"] for i in (1, 2)], [16, 32])
 
+    def test_stalling_angle_correction_sits_on_the_flapped_stations(self):
+        fields = self.converted(self.fixture)
+        self.assertEqual({key for key in fields if "/_slat1/" in key},
+                         {f"_wing/{wing}/_slat1/{i}" for wing in (2, 3) for i in range(1, 6)})
+        raw = self.acf.read_bytes()
+        self.assertIn(b"P acf/_slat_EQ 1\r\n", raw)
+        self.assertIn(b"P _wing/2/_slat1/1 1\r\n", raw)
+        # Degrees of stalling angle given back at 50% and 100% flaps.
+        back = [fields["acf/_slat1_inc"] * fields[f"acf/_slat1_dn/{i}"] / fields["acf/_slat1_dn_max_deg"]
+                for i in (1, 2)]
+        self.assertAlmostEqual(back[0], .98)
+        self.assertAlmostEqual(back[1], 2.8)
+
     def test_dihedral_and_hinge_areas(self):
         fields = self.converted(self.fixture)
         for i in range(2, 8):

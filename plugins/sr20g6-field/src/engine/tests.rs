@@ -100,7 +100,7 @@ fn start_publishes_the_fields_and_commands() {
         Some(folder.file().as_path())
     );
     assert_eq!(board.entries()[0].key, "version");
-    assert_eq!(board.read(&rt, "version"), Some(125.0));
+    assert_eq!(board.read(&rt, "version"), Some(126.0));
     // The engine's own values come first; the electrical and systems values follow.
     assert_eq!(board.entries()[fields().len() - 1].key, "flaps_pct");
     assert!(board.len() > fields().len());
@@ -109,7 +109,7 @@ fn start_publishes_the_fields_and_commands() {
     assert!(rt.engine.wing.efficiency.bound());
     assert_eq!(
         sim.logged.borrow().last().map(String::as_str),
-        Some("[SR20 G6] Field Edition 1.25 loaded\n")
+        Some("[SR20 G6] Field Edition 1.26 loaded\n")
     );
 
     // A second start finds every name taken.

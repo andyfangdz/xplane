@@ -17,8 +17,8 @@ fn the_warning_angle_follows_the_flaps_and_is_restored() {
 
     sim.set_float(FLAP, 0, 1.0);
     schedule_warning(&mut rt, true);
-    assert!((rt.instruments.threshold - 5.4).abs() < 1e-12);
-    assert_eq!(sim.value(ALPHA).f[0], 5.4_f64 as f32);
+    assert!((rt.instruments.threshold - 7.8).abs() < 1e-12);
+    assert_eq!(sim.value(ALPHA).f[0], 7.8_f64 as f32);
 
     schedule_warning(&mut rt, false);
     assert_eq!(rt.instruments.threshold, 0.0);

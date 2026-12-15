@@ -12,6 +12,12 @@
 //! and puts the aircraft file's value back when it stops. Another writer
 //! suspends it; like the engine corrections it comes back once the value has
 //! been the aircraft's own for two seconds (`engine::conflict`).
+//!
+//! Stalling angle with flaps: the aircraft file gives the flapped stations
+//! back part of the stalling angle X-Plane takes away, as a slat the real
+//! aircraft does not have (`airframe.md`, "Flap lift"). X-Plane runs a slat
+//! from the flap handle. The plugin holds it to the flaps themselves, which
+//! stay put without power. When it stops, X-Plane moves the slat by itself.
 #[cfg(test)]
 mod tests;
 
@@ -20,6 +26,16 @@ use sr20g6_core::{braking::Authority, installation::Loss};
 
 /// X-Plane's aircraft axial force points aft for a positive value.
 const AFT: f64 = 1.0;
+
+/// Slat extension for a flap extension, both 0 to 1. The knee matches the 50%
+/// detent of the aircraft file (`airframe.py`, `_slat1_dn`).
+fn stalling_angle_share(flaps: f64) -> f64 {
+    if flaps < 0.5 {
+        0.7 * flaps
+    } else {
+        0.35 + 1.3 * (flaps - 0.5)
+    }
+}
 
 /// Airframe correction state.
 #[derive(Clone, Debug)]
@@ -44,6 +60,9 @@ pub struct State {
     pub brake_sent: f32,
     /// Whether someone else changed the coefficient.
     pub brake_blocked: bool,
+    /// Slat extension, which stands for the stalling angle with flaps; null
+    /// when missing or read-only.
+    pub slat: Ref,
 }
 
 impl Default for State {
@@ -59,6 +78,7 @@ impl Default for State {
             brake_loaded: 0.0,
             brake_sent: 0.0,
             brake_blocked: false,
+            slat: Ref::new("sim/flightmodel2/controls/slat1_deploy_ratio"),
         }
     }
 }
@@ -85,7 +105,7 @@ pub fn start(rt: &mut Runtime, board: &mut Board) {
     let sim = rt.sim.clone();
     let s = &mut rt.airframe;
     s.thrust.bind(&*sim);
-    for slot in [&mut s.axial, &mut s.brake_co] {
+    for slot in [&mut s.axial, &mut s.brake_co, &mut s.slat] {
         if slot.bind(&*sim) && !slot.writable(&*sim) {
             slot.unbind();
         }
@@ -140,6 +160,20 @@ pub fn reset(rt: &mut Runtime) {
 pub fn update(rt: &mut Runtime, live: bool) {
     thrust_loss(rt, live);
     brake_authority(rt, live);
+    stalling_angle(rt, live);
+}
+
+fn stalling_angle(rt: &mut Runtime, live: bool) {
+    let sim = rt.sim.clone();
+    let flaps = f64::from(rt.refs.flap.scalar(&*sim));
+    let slat = &rt.airframe.slat;
+    if !live || !slat.bound() || !(0.0..=1.0).contains(&flaps) {
+        return;
+    }
+    let wanted = stalling_angle_share(flaps) as f32;
+    if (slat.scalar(&*sim) - wanted).abs() > 1e-4 {
+        sim.set_f(slat.handle, wanted);
+    }
 }
 
 fn thrust_loss(rt: &mut Runtime, live: bool) {

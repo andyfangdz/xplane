@@ -155,3 +155,32 @@ fn an_aircraft_reload_is_not_another_writer() {
     assert!(!rt.airframe.brake_blocked);
     assert!((sim.value(BRAKE).f[0] - 0.7).abs() < 1e-5);
 }
+
+const SLAT: &str = "sim/flightmodel2/controls/slat1_deploy_ratio";
+const FLAPS: &str = "sim/cockpit2/controls/flap_system_deploy_ratio";
+
+#[test]
+fn the_stalling_angle_follows_the_flaps_and_not_the_handle() {
+    let (mut rt, sim) = runtime();
+    let mut board = Board::default();
+    start(&mut rt, &mut board);
+    // Full flaps with the motor dead and the handle up: X-Plane has run the
+    // slat back, the flaps are still down.
+    sim.set_float(FLAPS, 0, 1.0);
+    sim.set_float(SLAT, 0, 0.0);
+    update(&mut rt, false);
+    assert_eq!(sim.value(SLAT).f[0], 0.0);
+    update(&mut rt, true);
+    assert_eq!(sim.value(SLAT).f[0], 1.0);
+    for (flaps, share) in [(0.5, 0.35), (0.25, 0.175), (0.75, 0.675), (0.0, 0.0)] {
+        sim.set_float(FLAPS, 0, flaps);
+        update(&mut rt, true);
+        assert!((sim.value(SLAT).f[0] - share).abs() < 1e-6);
+    }
+    // Nothing more to write once it is there, or for a bad reading.
+    let writes = sim.value(SLAT).writes;
+    update(&mut rt, true);
+    sim.set_float(FLAPS, 0, f32::NAN);
+    update(&mut rt, true);
+    assert_eq!(sim.value(SLAT).writes, writes);
+}

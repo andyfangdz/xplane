@@ -84,7 +84,20 @@ SETTINGS = {
     "acf/_rudd1_rt": 20,
     "acf/_flap1_dn/1": 16,
     "acf/_flap1_dn/2": 32,
-    "acf/_flap1_cl": 1.167,
+    # Flap lift and the stalling angle are set apart (airframe.md, "Flap lift").
+    # The lift gives the planform's increment at 16 and 32 degrees. X-Plane
+    # lowers the stalling angle of a flapped wing by about 4 degrees at full
+    # flap. The handbook stall speeds need most of it back, and the only native
+    # control for it is a slat. The SR20 has none: this one has no drag, no
+    # moving part and only the flapped stations. More than 2.8 degrees lowered
+    # the break further but dropped a wing in three of eight stalls (stalls.md).
+    "acf/_flap1_cl": 0.70,
+    "acf/_slat_EQ": 1,
+    "acf/_slat1_inc": 2.8,
+    "acf/_slat1_dn_max_deg": 10,
+    "acf/_slat1_dn/1": 3.5,
+    "acf/_slat1_dn/2": 10,
+    **{f"_wing/{wing}/_slat1/{station}": 1 for wing in (2, 3) for station in range(1, 6)},
     # With handbook engine power the donor's 0.048 left the 3,150 lb climbs at
     # 2,000 ft 17 fpm (50%) and 55 fpm (100%) above the tables. See matrix.md.
     "acf/_flap1_cd": 0.0585,
@@ -171,7 +184,8 @@ def convert(package: Path) -> None:
             seen.add(key)
             old = old.strip()
             float(old)  # Reject truncated records before rewriting the package.
-            integer = key == b"acf/_num_cylinders" or key.endswith(b"/_flap1/0")
+            integer = (key in (b"acf/_num_cylinders", b"acf/_slat_EQ")
+                       or key.endswith(b"/_flap1/0") or b"/_slat1/" in key)
             formatted = str(value) if integer else f"{value:.9f}"
             start = line.index(old, len(key) + 3)
             lines[i] = line[:start] + formatted.encode("ascii") + line[start + len(old):]

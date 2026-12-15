@@ -139,9 +139,9 @@ pub fn schedule_warning(rt: &mut Runtime, run: bool) {
         s.saved_alpha = current;
     }
     s.threshold = if ratio < 0.5 {
-        10.5 - 6.0 * ratio
+        10.5 - 3.4 * ratio
     } else {
-        7.5 - 4.2 * (ratio - 0.5)
+        8.8 - 2.0 * (ratio - 0.5)
     };
     if (f64::from(current) - s.threshold).abs() > 0.0001 {
         sim.set_f(s.stall_alpha.handle, s.threshold as f32);

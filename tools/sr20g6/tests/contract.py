@@ -154,7 +154,7 @@ expect @ias_active 1 1
 expect sim/aircraft/overflow/acf_stall_warn_alpha 10.49 10.51
 set sim/cockpit2/controls/flap_system_deploy_ratio 1
 wait 0.1
-expect sim/aircraft/overflow/acf_stall_warn_alpha 5.39 5.41
+expect sim/aircraft/overflow/acf_stall_warn_alpha 7.79 7.81
 set sim/cockpit2/controls/flap_system_deploy_ratio 0
 wait 0.1
 expect @kcas 67.99 68.01
