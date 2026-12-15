@@ -1,7 +1,10 @@
 """Offline checks of the handling cards' references and pilot loops. No X-Plane required."""
+import io
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import maneuvers as m  # noqa: E402
@@ -64,6 +67,63 @@ class Maneuvers(unittest.TestCase):
         self.assertTrue(phase["steady"])
         self.assertGreater(phase["altitude_gained_ft"], 0)
         self.assertTrue(api.writes)
+
+    def test_free_response_holds_the_stick_and_reports_each_second(self):
+        writes = []
+
+        class Api:
+            def set_dataref(self, name, value):
+                writes.append((name, value))
+
+        class Loop:
+            def __init__(self, *_):
+                self.t = 0.
+
+            def next(self, phase):
+                self.t += .1
+                return sample(time=self.t, kias=100. - 2*self.t, pitch=4. + 3*self.t, pa_ft=6000. + 5*self.t,
+                              flaps=min(1., .5 + self.t/4)), .1
+
+        entry = sample(time=0., kias=100., pitch=4., pa_ft=6000., elevator=.07, throttle=.4)
+        args = SimpleNamespace(kias=100., start_flaps=50, flaps=100, seconds=5., cg="mid")
+        log = {}
+        with patch.object(m, "Loop", Loop), patch.object(m, "stabilize", lambda *_: None), \
+                patch.object(m, "settle", lambda *_: entry):
+            log["entries"] = []
+            m.free(Api(), log, args)
+        s = log["summary"]
+        self.assertEqual(len(s["pitch_change_deg"]), 5)
+        self.assertAlmostEqual(s["pitch_change_deg"][1], 6., delta=.4)
+        self.assertAlmostEqual(s["speed_ratio"][3], .92, delta=.004)
+        self.assertEqual(s["height_change_ft"][3], 20)
+        self.assertEqual({v for n, v in writes if n == m.c.YOKE["pitch"]}, {.07})
+        self.assertEqual({v for n, v in writes if n == m.t.THROTTLE}, {.4})
+
+    def test_settle_waits_for_speed_height_and_throttle(self):
+        """A point-mass speed model: the entry ends only near equilibrium."""
+        class World:
+            t, kias, throttle = 0., 104., .3
+
+            def set_dataref(self, name, value):
+                if name == m.t.THROTTLE:
+                    self.throttle = value
+
+            def next(self, phase):
+                self.t += .05
+                self.kias += .05*(6*(self.throttle - .52) - .05*(self.kias - 100.))
+                return sample(time=self.t, kias=self.kias, throttle=self.throttle), .05
+
+        world = World()
+        s = m.settle(world, world, m.Pilot(0.), 100.)
+        self.assertLess(abs(s["kias"] - 100.), 1.)
+        self.assertLess(abs(s["throttle"] - .52), .03)
+
+    def test_free_response_needs_a_larger_flap_setting(self):
+        for extra in (["--flaps", "50", "--start-flaps", "50"], ["--flaps", "100", "--kias", "120"]):
+            with patch.object(sys, "argv", ["maneuvers.py", "free", "--port", "1", "--out", "unused", *extra]), \
+                    patch.object(sys, "stderr", io.StringIO()), self.assertRaises(SystemExit):
+                m.main()
+
     def test_pilot_outputs_are_bounded_and_signed(self):
         p = m.Pilot()
         self.assertGreater(p.bank(sample(bank=-10.), 0., .05), 0.)

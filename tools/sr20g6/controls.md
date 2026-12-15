@@ -29,11 +29,13 @@ Run `python tools/sr20g6/trim_card.py --port 8097 --out NEW_DIRECTORY` in the di
 python tools/sr20g6/maneuvers.py roll --config cruise|takeoff|approach --port 8097 --out NEW_DIR
 python tools/sr20g6/maneuvers.py slip --flaps 0|100 --port 8097 --out NEW_DIR
 python tools/sr20g6/maneuvers.py trim --trim 0.05 --port 8097 --out NEW_DIR
+python tools/sr20g6/maneuvers.py free --start-flaps 0|50 --flaps 50|100 --kias 100 --seconds 8 --port 8097 --out NEW_DIR
 ```
 
 * **roll**: stabilise in a coordinated 30° bank at the configuration's speed and power (cruise: clean, 120 KIAS; take-off: 50% flaps, 81 KIAS, full power; approach: full flaps, 78 KIAS, power for level flight), then full aileron the other way, rudder free (or `--coordinate`), elevator holding level flight; time to 30° the other side, both directions. Adverse yaw is the largest sideslip toward the rising wing during the roll.
 * **slip**: stabilise at the flap setting's approach speed, then hold heading with bank against rudder steps of 0, ¼, ½, ¾ and full, elevator holding speed and power fixed. Each step averages the last 5 s of 9.
 * **trim**: stick-fixed response to flaps 0→50% at 95 KIAS and 50→100% at 90 KIAS (8 s each), then an idle full-flap descent at 78 KIAS followed by full power over 3 s with the stick fixed (go-around), then the stick needed to hold 81 KIAS.
+* **free**: the flap test of a published flight-test study. Level at the starting flaps, then the flap handle moves once and the stick and power stay where they were; only small roll and rudder inputs keep the wings level. It reports pitch, speed ratio and height for each second and stops early at a stall, 40° of pitch change or the envelope guard. [Airframe](airframe.md#pitch-change-with-flaps) compares it with the real aircraft.
 
 Acceptance:
 
@@ -66,7 +68,7 @@ Steady-heading sideslips, 23.177 (rudder in quarter steps, bank and elevator hol
 
 Sideslip, bank and aileron grow steadily with rudder in both, so there is no reversal, and full rudder (20°) is reached before the aileron stop; the slip is rudder-limited. The scripted pilot's proportional heading hold let the heading drift up to 8.7° at full rudder, which the card reports separately (`heading_drift`) and does not count as a reversal.
 
-Pitch trim change with flaps and in a go-around (`air-h4-trim`): 50% flaps with the stick still raised the nose 9.6° in 2 s at 1.74 g. That was a fault of the flap lift, corrected in 1.26 to 2.9° and 1.35 g. Figures and reasons are in [airframe](airframe.md#flap-lift-126).
+Pitch trim change with flaps and in a go-around (`air-h4-trim`): 50% flaps with the stick still raised the nose 9.6° in 2 s at 1.74 g. That was a fault of the flap lift, corrected in 1.26 to 2.9° and 1.35 g. Figures and reasons are in [airframe](airframe.md#flap-lift).
 
 ### Results with the 1.26 flap lift
 

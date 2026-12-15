@@ -18,11 +18,20 @@
 //! aircraft does not have (`airframe.md`, "Flap lift"). X-Plane runs a slat
 //! from the flap handle. The plugin holds it to the flaps themselves, which
 //! stay put without power. When it stops, X-Plane moves the slat by itself.
+//!
+//! Flap lift and moment: [`sr20g6_core::flaps::Flaps`] gives X-Plane's two
+//! flap coefficients by flap position, which the aircraft file can only give
+//! as one number each. They have the same owner rules as the brake
+//! coefficient, as a pair.
 #[cfg(test)]
 mod tests;
 
-use crate::{board::Board, runtime::Runtime, sim::Ref};
-use sr20g6_core::{braking::Authority, installation::Loss};
+use crate::{
+    board::Board,
+    runtime::Runtime,
+    sim::{Ref, Sim},
+};
+use sr20g6_core::{braking::Authority, flaps::Flaps, installation::Loss};
 
 /// X-Plane's aircraft axial force points aft for a positive value.
 const AFT: f64 = 1.0;
@@ -34,6 +43,57 @@ fn stalling_angle_share(flaps: f64) -> f64 {
         0.7 * flaps
     } else {
         0.35 + 1.3 * (flaps - 0.5)
+    }
+}
+
+/// An aircraft value the plugin holds while it runs and then hands back.
+#[derive(Clone, Copy, Debug)]
+pub struct Held {
+    /// The value's dataref, null when missing or read-only.
+    pub slot: Ref,
+    /// The value as the aircraft loaded it, 0 before the first write.
+    pub loaded: f32,
+    /// The value the plugin last wrote; `None` while it leaves it alone.
+    pub sent: Option<f32>,
+}
+
+impl Held {
+    fn new(name: &'static str) -> Self {
+        Self {
+            slot: Ref::new(name),
+            loaded: 0.0,
+            sent: None,
+        }
+    }
+
+    /// Whether the value is not the one the plugin left there.
+    fn taken(&self, sim: &dyn Sim) -> bool {
+        self.sent
+            .is_some_and(|sent| (self.slot.scalar(sim) - sent).abs() > 1e-5)
+    }
+
+    /// Put the aircraft's value back, unless someone else wrote since.
+    fn hand_back(&mut self, sim: &dyn Sim) {
+        if self.sent.is_some() && !self.taken(sim) {
+            sim.set_f(self.slot.handle, self.loaded);
+        }
+        self.sent = None;
+    }
+
+    fn write(&mut self, sim: &dyn Sim, value: f32) {
+        let now = self.slot.scalar(sim);
+        if self.sent.is_none() {
+            self.loaded = now;
+        }
+        if (value - now).abs() > 1e-6 {
+            sim.set_f(self.slot.handle, value);
+        }
+        self.sent = Some(self.slot.scalar(sim));
+    }
+
+    /// Whether the aircraft's own value is there again.
+    pub fn restored(&self, sim: &dyn Sim) -> bool {
+        self.slot.bound() && (self.slot.scalar(sim) - self.loaded).abs() <= 1e-5
     }
 }
 
@@ -63,6 +123,14 @@ pub struct State {
     /// Slat extension, which stands for the stalling angle with flaps; null
     /// when missing or read-only.
     pub slat: Ref,
+    /// Flap coefficients by position; published as `tune/flap_*`.
+    pub flaps: Flaps,
+    /// X-Plane's flap lift scale.
+    pub flap_lift: Held,
+    /// X-Plane's flap moment coefficient.
+    pub flap_moment: Held,
+    /// Whether someone else changed either coefficient.
+    pub flaps_blocked: bool,
 }
 
 impl Default for State {
@@ -79,6 +147,10 @@ impl Default for State {
             brake_sent: 0.0,
             brake_blocked: false,
             slat: Ref::new("sim/flightmodel2/controls/slat1_deploy_ratio"),
+            flaps: Flaps::default(),
+            flap_lift: Held::new("sim/aircraft/controls/acf_flap_cl"),
+            flap_moment: Held::new("sim/aircraft/controls/acf_flap_cm"),
+            flaps_blocked: false,
         }
     }
 }
@@ -99,13 +171,27 @@ fn set_brakes(rt: &mut Runtime, change: impl FnOnce(&mut Authority)) {
     }
 }
 
+fn set_flaps(rt: &mut Runtime, change: impl FnOnce(&mut Flaps)) {
+    let mut next = rt.airframe.flaps;
+    change(&mut next);
+    if next.valid() {
+        rt.airframe.flaps = next;
+    }
+}
+
 /// Bind the datarefs and publish the parameters and the applied values.
 /// Missing datarefs leave the simulator's own values alone.
 pub fn start(rt: &mut Runtime, board: &mut Board) {
     let sim = rt.sim.clone();
     let s = &mut rt.airframe;
     s.thrust.bind(&*sim);
-    for slot in [&mut s.axial, &mut s.brake_co, &mut s.slat] {
+    for slot in [
+        &mut s.axial,
+        &mut s.brake_co,
+        &mut s.slat,
+        &mut s.flap_lift.slot,
+        &mut s.flap_moment.slot,
+    ] {
         if slot.bind(&*sim) && !slot.writable(&*sim) {
             slot.unbind();
         }
@@ -137,12 +223,32 @@ pub fn start(rt: &mut Runtime, board: &mut Board) {
         |rt, v| set_brakes(rt, |b| b.rolling = f64::from(v)),
     );
     board.value("brake_co", |rt| f64::from(rt.airframe.brake_sent));
+    board.writable(
+        "tune/flap_lift_half",
+        |rt| rt.airframe.flaps.lift.half,
+        |rt, v| set_flaps(rt, |f| f.lift.half = f64::from(v)),
+    );
+    board.writable(
+        "tune/flap_lift_full",
+        |rt| rt.airframe.flaps.lift.full,
+        |rt, v| set_flaps(rt, |f| f.lift.full = f64::from(v)),
+    );
+    board.writable(
+        "tune/flap_moment_half",
+        |rt| rt.airframe.flaps.moment.half,
+        |rt, v| set_flaps(rt, |f| f.moment.half = f64::from(v)),
+    );
+    board.writable(
+        "tune/flap_moment_full",
+        |rt| rt.airframe.flaps.moment.full,
+        |rt, v| set_flaps(rt, |f| f.moment.full = f64::from(v)),
+    );
 }
 
-/// A new airport or a (re)loaded user aircraft. If the brake coefficient
-/// still holds the plugin's value, the aircraft file's value goes back;
-/// otherwise the aircraft file was just read again and its value stands.
-/// Either way the schedule starts afresh, also after a suspension: a reload
+/// A new airport or a (re)loaded user aircraft. If a coefficient still holds
+/// the plugin's value, the aircraft file's value goes back; otherwise the
+/// aircraft file was just read again and its value stands. Either way the
+/// schedules start afresh, also after a suspension: a reload
 /// is not another writer.
 pub fn reset(rt: &mut Runtime) {
     let sim = rt.sim.clone();
@@ -152,6 +258,9 @@ pub fn reset(rt: &mut Runtime) {
     }
     s.brake_sent = 0.0;
     s.brake_blocked = false;
+    s.flap_lift.hand_back(&*sim);
+    s.flap_moment.hand_back(&*sim);
+    s.flaps_blocked = false;
     s.axial_sent = None;
     s.applied_n = 0.0;
 }
@@ -161,6 +270,31 @@ pub fn update(rt: &mut Runtime, live: bool) {
     thrust_loss(rt, live);
     brake_authority(rt, live);
     stalling_angle(rt, live);
+    flap_coefficients(rt, live);
+}
+
+fn flap_coefficients(rt: &mut Runtime, live: bool) {
+    let sim = rt.sim.clone();
+    let sim = &*sim;
+    let position = f64::from(rt.refs.flap.scalar(sim));
+    let s = &mut rt.airframe;
+    if s.flaps_blocked || !s.flap_lift.slot.bound() || !s.flap_moment.slot.bound() {
+        return;
+    }
+    if s.flap_lift.taken(sim) || s.flap_moment.taken(sim) {
+        s.flap_lift.hand_back(sim);
+        s.flap_moment.hand_back(sim);
+        s.flaps_blocked = true;
+        return;
+    }
+    let (lift, moment) = (s.flaps.lift.at(position), s.flaps.moment.at(position));
+    if live && lift.is_finite() && moment.is_finite() {
+        s.flap_lift.write(sim, lift as f32);
+        s.flap_moment.write(sim, moment as f32);
+    } else {
+        s.flap_lift.hand_back(sim);
+        s.flap_moment.hand_back(sim);
+    }
 }
 
 fn stalling_angle(rt: &mut Runtime, live: bool) {

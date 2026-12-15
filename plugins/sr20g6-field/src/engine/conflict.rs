@@ -21,8 +21,10 @@ pub const WING: u32 = 16;
 pub const INTAKE: u32 = 32;
 /// The brake coefficient: the hold and rolling schedule.
 pub const BRAKES: u32 = 64;
+/// The flap coefficients: lift and moment by flap position.
+pub const FLAPS: u32 = 128;
 
-const NAMES: [(u32, &str); 7] = [
+const NAMES: [(u32, &str); 8] = [
     (OVERRIDES, "throttle and propeller overrides; Governor"),
     (
         POWER_LIMIT,
@@ -33,6 +35,7 @@ const NAMES: [(u32, &str); 7] = [
     (WING, "wing efficiency; Induced drag calibration"),
     (INTAKE, "manifold-pressure reference; Warm-day correction"),
     (BRAKES, "brake coefficient; Brake schedule"),
+    (FLAPS, "flap coefficients; Flap lift and moment schedule"),
 ];
 
 /// Conflicts seen and the quiet periods that end them.
@@ -43,7 +46,7 @@ pub struct Conflicts {
     /// The overrides are held by another writer.
     pub overrides: bool,
     /// Quiet period of each latched correction, by bit order.
-    pub quiet: [Quiet; 7],
+    pub quiet: [Quiet; 8],
 }
 
 fn slot(bit: u32) -> usize {
@@ -62,6 +65,7 @@ pub fn current(rt: &Runtime) -> u32 {
         (WING, e.wing.blocked),
         (INTAKE, e.intake_air.blocked),
         (BRAKES, rt.airframe.brake_blocked),
+        (FLAPS, rt.airframe.flaps_blocked),
     ] {
         if latched {
             mask |= bit;
@@ -137,6 +141,8 @@ pub fn recover(rt: &mut Runtime, dt: f64) {
         && brakes.brake_co.bound()
         && brakes.brake_loaded > 0.0
         && (brakes.brake_co.scalar(sim) - brakes.brake_loaded).abs() <= 1e-5_f32;
+    let flaps_back =
+        brakes.flaps_blocked && brakes.flap_lift.restored(sim) && brakes.flap_moment.restored(sim);
     let engine = &mut rt.engine;
     let quiet = &mut engine.conflicts.quiet;
     if quiet[slot(POWER_LIMIT)].settled(power_back, dt) {
@@ -164,6 +170,10 @@ pub fn recover(rt: &mut Runtime, dt: f64) {
         rt.airframe.brake_blocked = false;
         quiet[slot(BRAKES)] = Quiet::default();
     }
+    if quiet[slot(FLAPS)].settled(flaps_back, dt) {
+        rt.airframe.flaps_blocked = false;
+        quiet[slot(FLAPS)] = Quiet::default();
+    }
 }
 
 /// Forget every latch: a new aircraft or a plugin enable gets a new try.
@@ -178,4 +188,5 @@ pub fn rearm(rt: &mut Runtime) {
     e.conflicts.quiet = Default::default();
     rt.instruments.warned_conflict = false;
     rt.airframe.brake_blocked = false;
+    rt.airframe.flaps_blocked = false;
 }

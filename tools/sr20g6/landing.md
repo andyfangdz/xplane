@@ -45,7 +45,7 @@ All four pass. The ISA point was in the fit (rolling brake coefficient 0.26); 0 
 
 ### 1.26 flap lift
 
-With the corrected [flap lift](airframe.md#flap-lift-126) the approach needs about 3° more nose-up and the flare more back stick. The scripted pilot stopped at 0.62 of travel and arrived at 370 fpm (`SR20FE_FL2/43-la-isa-max`). It may now use 0.9 and hold 8° instead of 7°. Full flaps and maximum braking, 3,150 lb (`SR20FE_FL3`):
+With the corrected [flap lift](airframe.md#flap-lift) the approach needs about 3° more nose-up and the flare more back stick. The scripted pilot stopped at 0.62 of travel and arrived at 370 fpm (`SR20FE_FL2/43-la-isa-max`). It may now use 0.9 and hold 8° instead of 7°. Full flaps and maximum braking, 3,150 lb (`SR20FE_FL3`):
 
 | Card | OAT, °C | Roll, ft (handbook) | Total, ft (handbook) | Status |
 |---|---|---|---|---|
@@ -55,6 +55,18 @@ With the corrected [flap lift](airframe.md#flap-lift-126) the approach needs abo
 | 66-la-f50, flaps 50%, 82 KIAS, before the 8° change | 15 | 1,000 (1,091), **−8.3%** | 2,846 (2,810), +1.3% | roll over the 5% |
 
 The full-flap roll is about 20 ft longer than in 1.24 because the aircraft touches down about 1 kt faster. The flaps 50% landing had not been flown with maximum braking before, so there is no earlier figure to compare.
+
+### 1.27 flap lift
+
+Same technique and pilot settings as 1.26, maximum braking, 3,150 lb:
+
+| Card | OAT, °C | Roll, ft (handbook) | Total, ft (handbook) | Status |
+|---|---|---|---|---|
+| `SR20FE_FR3/31-la-isa` | 15 | 875 (857), +2.1% | 2,631 (2,644), −0.5% | pass |
+| `SR20FE_FR3/33-la-f50`, flaps 50% | 15 | 997 (1,091), **−8.6%** | 2,892 (2,810), +2.9% | roll over the 5% |
+| `SR20FE_FR4/33-la-f50` (repeat) | 15 | 997, **−8.5%** | 2,894, +3.0% | the same |
+
+With more lift at full flaps the roll is closer to the handbook than in 1.26. The flaps 50% roll is short by the same amount as before. The 30 °C landing was not repeated.
 
 ## Measured results before 1.24
 

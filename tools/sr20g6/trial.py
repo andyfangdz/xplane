@@ -96,7 +96,8 @@ TUNABLE = [ACF + n for n in (
 TUNABLE += [MOD + "tune/" + n for n in (
     "peak_lever", "peak_density_power", "economy", "lean_knee", "lean_fuel_slope", "lean_power_slope",
     "best_power", "full_rich", "rich_loss", "power_gain", "fuel_gain", "wing_e", "warm_map",
-    "prop_loss", "prop_loss_fade_from", "prop_loss_fade_to", "brake_hold", "brake_rolling")]
+    "prop_loss", "prop_loss_fade_from", "prop_loss_fade_to", "brake_hold", "brake_rolling",
+    "flap_lift_half", "flap_lift_full", "flap_moment_half", "flap_moment_full")]
 PARTS = 56  # every wing-type part is recorded with a card
 SETTING = re.compile(r"(?P<name>[^\[=*]+)(\[(?P<first>\d+)(:(?P<end>\d+))?\])?(?P<scale>\*)?=(?P<value>[-+.\deE]+)$")
 

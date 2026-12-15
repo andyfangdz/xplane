@@ -63,7 +63,7 @@ The 2,600 lb rotation is a scripted-pilot limit (proportional only: 0.145 of bac
 
 ## 1.26 flap lift
 
-The corrected [flap lift](airframe.md#flap-lift-126) means the wing needs about 2° more nose-up for the same lift at 50% flaps, and the flaps no longer raise the nose by themselves. The scripted pilot had been set up for the old wing. It held the nose down until 80 KIAS and lifted off at 82 (`SR20FE_FL2/40-to-isa`), although the aircraft reached 75 KIAS within 1% of the handbook roll. Its back stick and climb attitude were raised once for each weight (`SPEEDS` in `takeoff.py`). The climb attitude there is only what the pilot aims at. From 10 to 50 ft the nose averaged 9.8° at full weight, against 7.7° in 1.24 and the [7.5° Cirrus recommends](airframe.md#outside-evidence-for-the-flap-lift). The aircraft was not changed for these results (`SR20FE_FL3`):
+The corrected [flap lift](airframe.md#flap-lift) means the wing needs about 2° more nose-up for the same lift at 50% flaps, and the flaps no longer raise the nose by themselves. The scripted pilot had been set up for the old wing. It held the nose down until 80 KIAS and lifted off at 82 (`SR20FE_FL2/40-to-isa`), although the aircraft reached 75 KIAS within 1% of the handbook roll. Its back stick and climb attitude were raised once for each weight (`SPEEDS` in `takeoff.py`). The climb attitude there is only what the pilot aims at. From 10 to 50 ft the nose averaged 9.8° at full weight, against 7.7° in 1.24 and the [7.5° Cirrus recommends](airframe.md#outside-evidence). The aircraft was not changed for these results (`SR20FE_FL3`):
 
 | Card | Weight, lb | OAT, °C | Lift-off / 50 ft, KIAS | Roll, ft (handbook) | Total, ft (handbook) | Status |
 |---|---|---|---|---|---|---|
@@ -74,6 +74,18 @@ The corrected [flap lift](airframe.md#flap-lift-126) means the wing needs about 
 | 694-to26-isa | 2,600 | 15 | 67.0 / 72.5 | 1,026 (1,038), −1.2% | 1,712 (1,589), **+7.7%** | over the 7% and wheel recontact |
 
 The light ISA total was +8.1% in 1.24 and stays just over the limit. Light-weight acceleration is a little slower than before, 8.2% and 9.6% long to 69 KIAS against 5.5% and 7.0%. Less flap lift leaves more weight on the wheels during the roll, and the nose now comes up sooner.
+
+## 1.27 flap lift
+
+The slightly smaller lift at 50% flaps changes little. Same cards and pilot settings as 1.26:
+
+| Card | Weight, lb | OAT, °C | Lift-off / 50 ft, KIAS | Roll, ft (handbook) | Total, ft (handbook) | Status |
+|---|---|---|---|---|---|---|
+| `SR20FE_FR3/30-to-isa` | 3,150 | 15 | 74.9 / 78.3 | 1,721 (1,710), +0.6% | 2,502 (2,566), −2.5% | pass |
+| `SR20FE_FR3/32-to26-isa` | 2,600 | 15 | 66.5 / 71.1 | 998 (1,038), −3.9% | 1,649 (1,589), +3.8% | distances pass; card rejected for speed |
+| `SR20FE_FR4/32-to26-isa` (repeat) | 2,600 | 15 | 66.5 / 71.1 | 998, −3.9% | 1,648, +3.7% | the same |
+
+The light takeoff now meets both distances, but it crosses 50 ft at 71.1 KIAS, 3.9 kt under the handbook's 75. The card allows 3 kt. A shorter distance at a lower speed is not a better match, so this card still counts as a miss. The 30 °C takeoffs were not repeated.
 
 ## Version 113 results
 

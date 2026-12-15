@@ -64,7 +64,7 @@ Power-off wings-level breaks are within 1 KCAS of the handbook clean and at 50% 
 
 ### 1.26 results with the corrected flap lift (sessions SR20FE_FL2 and FL3)
 
-Flap lift, the stalling angle with flaps and the warning angles changed in 1.26, see [airframe](airframe.md#flap-lift-126). Same cards and limits as above, 3,150 lb. The clean card was flown just before the last two settings were final; neither acts with the flaps up.
+Flap lift, the stalling angle with flaps and the warning angles changed in 1.26, see [airframe](airframe.md#flap-lift). Same cards and limits as above, 3,150 lb. The clean card was flown just before the last two settings were final; neither acts with the flaps up.
 
 | Card | Break KIAS / KCAS (POH) | Warning margin, kt | Roll / heading in hold, ° | Height lost, ft | Verdict |
 |---|---|---|---|---|---|
@@ -82,6 +82,26 @@ Flap lift, the stalling angle with flaps and the warning angles changed in 1.26,
 Break speeds are within 1.5 KCAS of the 1.24 results at each setting. The warning now leads by 6.1 to 8.0 kt with wings level and power off.
 
 A stronger stalling-angle correction, 3.5° at full flaps instead of 2.8°, broke at 57.6 to 58.7 KCAS but was uneven: eight wings-level full-flap stalls rolled 1, 2, 3, 5, 13, 17, 17 and 20°. Eight with 2.8° rolled 0 to 7.4°.
+
+### 1.27 results with flap lift by position (sessions SR20FE_FR3, FR4 and FR6)
+
+1.27 gives full flaps more lift and 50% flaps slightly less, see [airframe](airframe.md#flap-lift). The stalling-angle correction and the warning angles stay as in 1.26. Same cards and limits, 3,150 lb. Nothing that acts with the flaps up has changed, so the clean card was not repeated.
+
+| Card | Break KIAS / KCAS (POH) | Warning margin, kt | Roll / heading in hold, ° | Height lost, ft | Verdict |
+|---|---|---|---|---|---|
+| 10-st100-a | 60.7 / 57.7 (60 / 57) | 6.4 | 6.3 / 0.2 | 101 | pass |
+| 11-st100-b (repeat) | 60.8 / 57.8 (60 / 57) | 6.2 | 0.8 / 0.4 | 101 | pass |
+| 40-st100-c (repeat) | 61.0 / 58.0 (60 / 57) | 6.1 | 0.1 / 0.7 | 95 | pass |
+| 12-st100-fwd | 61.1 / 58.2 (62 / 60) | 6.2 | 0.5 / 1.2 | 120 | pass |
+| 13-st50-a | 65.5 / 62.4 (64 / 61) | 6.7 | 0.1 / 0.5 | 80 | pass |
+| 14-st50-b (repeat) | 65.1 / 61.8 (64 / 61) | 7.1 | 0.5 / 0.6 | 96 | pass |
+| 41-st50-c (repeat) | 65.4 / 62.2 (64 / 61) | 6.8 | 8.7 / 1.4; largest bank 17° | 107 | pass |
+| 15-st50-fwd | 66.3 / 63.3 (67 / 64) | 6.4 | 1.3 / 0.1 | 88 | pass |
+| 77-f50-b30 | 70.0 / 68.0 (68 / 66) | 6.5 | 15.1 / 16.2; largest bank 51° | 177 | pass |
+| 76-f100-b30 | 65.4 / 64.1 (63 / 61) | 5.8 | 25.9 / 20.6; largest bank 68° | 307 | pass (+2.4 KIAS) |
+| 78-f50-pwr (75%) | 60.6 / 56.6 | 7.1 | 1.4 / 1.1 | 124 | pass |
+
+With full flaps the aft-CG break is now 0.7 to 1.0 KCAS above the handbook, against 2.1 to 2.3 in 1.26. At 50% it is 0.8 to 1.4 above, against 0.8. The banked full-flap stall is 0.5 KIAS closer than in 1.26. It rolls slightly further into the turn and loses 40 ft more.
 
 ## Loading and control
 

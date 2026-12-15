@@ -265,7 +265,7 @@ The alerts drill passed on a trial copy (`SR20FE_AL2`), which also swapped the w
 | Stick to hold level | 0.46 of travel forward, not steady after 40 s | 0.20 forward, steady in 17 s |
 | Height gained | 326 ft | 73 ft |
 
-The stall speed needed another remedy, because X-Plane also makes a flapped wing stall at too low an angle. The aircraft file now gives part of that angle back, in the form of a slat without drag or moving parts. The real aircraft has none. The plugin keeps it in step with the flaps. [Airframe](../../tools/sr20g6/airframe.md#flap-lift-126) has the reasoning and the figures.
+The stall speed needed another remedy, because X-Plane also makes a flapped wing stall at too low an angle. The aircraft file now gives part of that angle back, in the form of a slat without drag or moving parts. The real aircraft has none. The plugin keeps it in step with the flaps. [Airframe](../../tools/sr20g6/airframe.md#flap-lift) has the reasoning and the figures.
 
 What it did to the rest:
 
@@ -278,6 +278,32 @@ No Cirrus figure was found for the pitch change, so 1.35 g is what follows from 
 
 Flown on a trial copy built from this source, sessions `SR20FE_FL2` and `FL3`. 109 model, 115 plugin and 6 window tests pass, with 154 tool tests, the 112 scripted scenarios and the contract test. The checklist drill passed on the build before the last stall setting. With the flap motor failed and the handle moved up, the stalling-angle correction stayed with the flaps.
 
-**Outside evidence.** Public sources were checked after the change. A NACA tunnel test of a similar slotted flap, put through the same calculation, gives +0.35 to +0.36 at 50% and +0.56 to +0.62 at full flaps. 1.26 has +0.41 and +0.57, 1.24 had +0.60 and +0.83. Cirrus's operations manual lists ballooning with flaps as a common pilot error. Its recommended climb attitude fits the steady climb better than before and the first 50 ft less well. One flight test found almost no trim change with the first notch, which 1.26 does not reproduce. No source gives the pull in g. [Airframe](../../tools/sr20g6/airframe.md#outside-evidence-for-the-flap-lift) has the comparison.
+**Outside evidence.** Public sources were checked after the change. A NACA tunnel test of a similar slotted flap, put through the same calculation, gives +0.35 to +0.36 at 50% and +0.56 to +0.62 at full flaps. 1.26 has +0.41 and +0.57, 1.24 had +0.60 and +0.83. Cirrus's operations manual lists ballooning with flaps as a common pilot error. Its recommended climb attitude fits the steady climb better than before and the first 50 ft less well. One flight test found almost no trim change with the first notch, which 1.26 does not reproduce. No source gives the pull in g. [Airframe](../../tools/sr20g6/airframe.md#outside-evidence) has the comparison.
 
 **Installed.** 1.26 replaced 1.24 in the aircraft folder on 15 December 2026, with the aircraft file and plugin identical to the trial copy. Session `SR20FE_I126` then checked the installed copy. The electrical and crew-alert cards passed, the idle card ran to the end, and the trim card repeated the trial at 1.35 g and 2.9° nose up.
+
+## Addendum · flaps by position, 1.27
+
+**15 December 2026.** The owner asked for more research and realistic flaps. Public flight video of an SR20 G6, a 2020 flight test of an early SR20 and the FAA report behind it gave measurements that 1.26 did not have. They show that 1.26 had the first half of the flaps about right and the second half wrong. From 50% to full flaps it added only about half the lift, and with the stick still it raised the nose 10.8° where the real aircraft needs only a slight push.
+
+One number per coefficient cannot fit both settings. The plugin now sets X-Plane's flap lift and flap pitching moment from the position of the flaps. [Airframe](../../tools/sr20g6/airframe.md#flap-lift) has the sources, the values and what stays uncertain.
+
+| Check | Reference | 1.26 | 1.27 |
+| --- | --- | --- | --- |
+| Lower angle of attack for the same lift, 50% / full | 4.0° / 7.5° (G6 video) | 4.1° to 4.3° / 5.7° to 6.0° | 4.0° / 6.8° |
+| Full flaps in one movement, stick still, highest nose-up change | 25° when the pilot took over (flight test) | 24.3° | 22.7° |
+| 50% to full flaps, stick still, highest nose-up change | small (G6 video) | 10.8° | 0.0° |
+| Full-flap stall, aft CG | 57 KCAS (handbook) | 59.1 to 59.3 | 57.7 to 58.0 |
+| 50% stall, aft CG | 61 KCAS (handbook) | 61.8 | 61.8 to 62.4 |
+
+What it did to the rest, on a trial copy built from this source (`SR20FE_FR3`, `FR4` and `FR6`):
+
+* **Stalls** with flaps break 0.7 to 1.0 kt above the handbook with full flaps and 0.8 to 1.4 kt above at 50% (KCAS, wings level, aft CG). In a 30° bank they are within 2.4 KIAS. The warning leads by 6.1 to 7.1 kt with wings level and power off. None ended in a second stall.
+* **Climbs** with flaps are 15 fpm below and 17 fpm above the tables. **Glides** with flaps changed by 0.1 or less in ratio.
+* **Takeoff** at full weight is +0.6% on the roll and −2.5% to 50 ft. The light takeoff now meets both distances but crosses 50 ft 3.9 kt slow, over the card's 3 kt. **Landing** with full flaps is +2.1% on the roll. With 50% flaps the roll is still 8.5% short.
+
+**Open: the go-around.** With take-off power, full flaps to none in one movement and the stick still, the aircraft called C in the FAA report rises 10° in 10 s. The simulator lowers the nose 12.6°. 1.26 lowered it 16.3°, so this fault is older. Full power adds almost no nose-up pitch here, which is the first thing to look at.
+
+**Open: after the first six seconds.** In the flight test the pilot stepped in at 25° to stop the aircraft from pitching up further and stalling. In the simulator the nose tops out by itself at 22.7° and the wing does not stall. No data was found for what the real aircraft does after that point.
+
+112 model, 118 plugin and 6 window tests pass, with 158 tool tests, the 112 scripted scenarios and the contract test.

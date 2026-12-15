@@ -176,6 +176,32 @@ def stabilize(api, log, loop, pilot, kias, bank=0., seconds=4., timeout=40.):
             raise RuntimeError("No stable entry")
 
 
+def settle(loop, api, pilot, kias, seconds=5., timeout=100.):
+    """Level flight with the speed, the height and the throttle all at rest, so a
+    response measured from here is the aircraft's and not the entry's. The speed
+    loop of stabilize() still swings when that function returns."""
+    good, start, base, slow, last = None, None, None, 0., None
+    while True:
+        s, dt = loop.next("settle")
+        start = start or s["time"]
+        base = s["throttle"] if base is None else base
+        if last is not None and dt > 0:
+            slow += ((s["kias"] - last)/dt - slow)*min(1., dt/.8)
+        last = s["kias"]
+        error = kias - s["kias"]
+        if abs(error) < 4:
+            base = clamp(base + .004*error*dt, 0., 1.)
+        throttle = clamp(base + .08*error - .15*slow, 0., 1.)
+        send(api, pitch=pilot.level(s, dt), roll=pilot.bank(s, 0., dt), yaw=clamp(-.03*s["beta"], -.3, .3),
+             throttle=throttle)
+        ok = abs(error) < 1 and abs(slow) < .12 and abs(s["fpm"]) < 60 and abs(s["bank"]) < 1 and abs(s["Q"]) < .3
+        good = (good or s["time"]) if ok else None
+        if good and s["time"] - good >= seconds:
+            return s
+        if s["time"] - start > timeout:
+            raise RuntimeError("Speed and height did not settle")
+
+
 def broke(s, ref_g, bank_target):
     return s["stalled"] >= .12 and (s["Q"] < -4 or s["g"] < ref_g - .15
                                     or abs(s["bank"] - bank_target) > 12 or abs(s["P"]) > 20)
@@ -441,6 +467,38 @@ def trimchange(api, log, args):
     fixed_then_held(api, loop, pilot, log, out, "goaround", s, 81., lambda s, e: clamp(e / 3., 0., 1.))
 
 
+def free(api, log, args):
+    """The flap test of Kimberlin et al. (JATE 9(2), 2020): trimmed level at the
+    starting flaps (clean in the paper), flaps lowered in one movement, then no
+    pitch input and fixed power. Ends after --seconds, or earlier at a stall or
+    40 degrees of pitch."""
+    loop = Loop(api, log, 200)
+    pilot = Pilot(.0)
+    stabilize(api, log, loop, pilot, args.kias)
+    entry = settle(loop, api, pilot, args.kias)
+    log["entries"].append(entry)
+    send(api, flaps=args.flaps / 100)
+    rows = []
+    while not rows or rows[-1]["time"] - entry["time"] < args.seconds and rows[-1]["stalled"] < .12 \
+            and rows[-1]["pitch"] - entry["pitch"] < 40:
+        s, dt = loop.next("free")
+        send(api, pitch=entry["elevator"], roll=pilot.bank(s, 0., dt), yaw=clamp(-.04*s["beta"], -.4, .4),
+             throttle=entry["throttle"])
+        rows.append(s)
+
+    def at(second, key):
+        return next((r[key] for r in rows if r["time"] - entry["time"] >= second), None)
+    seconds = range(1, int(args.seconds) + 1)
+    log["summary"] = dict(
+        kias=entry["kias"], entry_stick=entry["elevator"], start_flaps=args.start_flaps, flaps=args.flaps, cg=args.cg,
+        pitch_change_deg=[None if (v := at(k, "pitch")) is None else round(v - entry["pitch"], 2) for k in seconds],
+        speed_ratio=[None if (v := at(k, "kias")) is None else round(v / entry["kias"], 3) for k in seconds],
+        height_change_ft=[None if (v := at(k, "pa_ft")) is None else round(v - entry["pa_ft"]) for k in seconds],
+        flaps_at=[at(k, "flaps") for k in seconds], peak_g=max(r["g"] for r in rows),
+        peak_Q=max(r["Q"] for r in rows), stalled=max(r["stalled"] for r in rows),
+        seconds=rows[-1]["time"] - entry["time"])
+
+
 def run(api, args, log):
     t.load(api, args, log)
     api.require_datarefs([*log["sample_refs"].values(), stalls.AREA, *c.FOREIGN, c.FLAPS])
@@ -457,7 +515,8 @@ def run(api, args, log):
         log[name] = api.get_raw(ref)
     if api.get_scalar(t.PAUSED) != 1:
         raise RuntimeError("Pause lost")
-    flaps = ROLL_CONFIG[args.config]["flaps"] if args.mode == "roll" else 0 if args.mode == "trim" else args.flaps
+    flaps = ROLL_CONFIG[args.config]["flaps"] if args.mode == "roll" else \
+        args.start_flaps if args.mode == "free" else 0 if args.mode == "trim" else args.flaps
     try:
         api.set_dataref(c.LOCK, 1)
         for ref in c.YOKE.values():
@@ -466,7 +525,7 @@ def run(api, args, log):
                            t.THROTTLE: .6}.items():
             api.set_dataref(ref, value)
         t.pause(api, False, 15)
-        dict(stall=stall, roll=roll, slip=slip, trim=trimchange)[args.mode](api, log, args)
+        dict(stall=stall, roll=roll, slip=slip, trim=trimchange, free=free)[args.mode](api, log, args)
         log["status"] = "observation_pending_log_review"
     finally:
         errors = log["restore_errors"] = []
@@ -486,7 +545,7 @@ def run(api, args, log):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("mode", choices=["stall", "roll", "slip", "trim"])
+    p.add_argument("mode", choices=["stall", "roll", "slip", "trim", "free"])
     p.add_argument("--port", required=True, type=int)
     p.add_argument("--out", required=True, type=Path)
     p.add_argument("--version", type=int, default=VERSION)
@@ -504,7 +563,9 @@ def main():
     p.add_argument("--aileron", type=float, default=0., help="Stall: aileron held after the break, -1 to 1")
     p.add_argument("--config", choices=sorted(ROLL_CONFIG), default="cruise", help="Roll configuration")
     p.add_argument("--coordinate", action="store_true", help="Roll: rudder against sideslip")
-    p.add_argument("--kias", type=float, help="Slip: speed (default the flap setting's approach speed)")
+    p.add_argument("--start-flaps", type=int, default=0, choices=[0, 50], help="free: flap setting before the change")
+    p.add_argument("--seconds", type=float, default=8., help="free: hands-off time")
+    p.add_argument("--kias", type=float, help="Slip, free: speed (default the flap setting's approach speed; free 100)")
     p.add_argument("--side", type=float, choices=[-1., 1.], default=1., help="Slip: rudder direction")
     args = p.parse_args()
     if not -.5 <= args.trim <= .5 or not 0 <= args.power <= 1 or not 0 <= abs(args.bank) <= 45:
@@ -513,6 +574,10 @@ def main():
         p.error("Rate 0.3..4 kt/s, hold 0..3 s, aileron -1..1")
     if args.pull is not None and not .05 <= args.pull <= .6:
         p.error("Pull 0.05..0.6 per second")
+    if args.mode == "free":
+        args.kias = args.kias or 100.
+        if args.flaps <= args.start_flaps or not 80 <= args.kias <= 110 or not 4 <= args.seconds <= 20:
+            p.error("Free: flaps 50 or 100 and more than --start-flaps, 80 to 110 KIAS, 4 to 20 s")
     args.alt, args.lead, args.climbing, args.baseline = 6000, 0, False, False
     args.out.mkdir(parents=True, exist_ok=False)
     speed = ROLL_CONFIG[args.config]["kias"] if args.mode == "roll" else 95. if args.mode == "trim" \

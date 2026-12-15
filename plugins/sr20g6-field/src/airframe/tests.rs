@@ -184,3 +184,93 @@ fn the_stalling_angle_follows_the_flaps_and_not_the_handle() {
     update(&mut rt, true);
     assert_eq!(sim.value(SLAT).writes, writes);
 }
+
+const LIFT: &str = "sim/aircraft/controls/acf_flap_cl";
+const MOMENT: &str = "sim/aircraft/controls/acf_flap_cm";
+
+#[test]
+fn flap_coefficients_follow_the_flaps_and_are_handed_back() {
+    let (mut rt, sim) = runtime();
+    let mut board = Board::default();
+    start(&mut rt, &mut board);
+    sim.set_float(LIFT, 0, 0.7);
+    sim.set_float(MOMENT, 0, -0.306);
+    let f = rt.airframe.flaps;
+    for flaps in [0.0_f32, 0.5, 0.75, 1.0] {
+        sim.set_float(FLAPS, 0, flaps);
+        update(&mut rt, true);
+        assert_eq!(sim.value(LIFT).f[0], f.lift.at(f64::from(flaps)) as f32);
+        assert_eq!(sim.value(MOMENT).f[0], f.moment.at(f64::from(flaps)) as f32);
+    }
+    // Nothing more to write while the flaps rest.
+    let writes = sim.value(LIFT).writes;
+    update(&mut rt, true);
+    assert_eq!(sim.value(LIFT).writes, writes);
+    // A bad position and a stop both give the aircraft its values back.
+    sim.set_float(FLAPS, 0, f32::NAN);
+    update(&mut rt, true);
+    assert_eq!(
+        (sim.value(LIFT).f[0], sim.value(MOMENT).f[0]),
+        (0.7, -0.306)
+    );
+    sim.set_float(FLAPS, 0, 1.0);
+    update(&mut rt, true);
+    update(&mut rt, false);
+    assert_eq!(
+        (sim.value(LIFT).f[0], sim.value(MOMENT).f[0]),
+        (0.7, -0.306)
+    );
+}
+
+#[test]
+fn another_flap_writer_suspends_both_coefficients_until_it_lets_go() {
+    let (mut rt, sim) = runtime();
+    let mut board = Board::default();
+    start(&mut rt, &mut board);
+    sim.set_float(LIFT, 0, 0.7);
+    sim.set_float(MOMENT, 0, -0.306);
+    update(&mut rt, true);
+    sim.set_float(LIFT, 0, 1.2);
+    update(&mut rt, true);
+    assert!(rt.airframe.flaps_blocked);
+    // Its value stays and the other one is the aircraft's own again.
+    assert_eq!(
+        (sim.value(LIFT).f[0], sim.value(MOMENT).f[0]),
+        (1.2, -0.306)
+    );
+    let mask = crate::engine::conflict::current(&rt);
+    assert_eq!(mask, crate::engine::conflict::FLAPS);
+    crate::engine::conflict::recover(&mut rt, 5.0);
+    assert!(rt.airframe.flaps_blocked, "still another writer's value");
+    sim.set_float(LIFT, 0, 0.7);
+    for _ in 0..25 {
+        crate::engine::conflict::recover(&mut rt, 0.1);
+    }
+    update(&mut rt, true);
+    assert!(!rt.airframe.flaps_blocked);
+    assert_eq!(sim.value(LIFT).f[0], rt.airframe.flaps.lift.half as f32);
+}
+
+#[test]
+fn an_aircraft_reload_keeps_the_new_flap_coefficients() {
+    let (mut rt, sim) = runtime();
+    let mut board = Board::default();
+    start(&mut rt, &mut board);
+    sim.set_float(LIFT, 0, 0.7);
+    sim.set_float(MOMENT, 0, -0.306);
+    update(&mut rt, true);
+    // The aircraft file was read again with other values.
+    sim.set_float(LIFT, 0, 0.8);
+    sim.set_float(MOMENT, 0, -0.3);
+    reset(&mut rt);
+    assert_eq!((sim.value(LIFT).f[0], sim.value(MOMENT).f[0]), (0.8, -0.3));
+    update(&mut rt, true);
+    assert!(!rt.airframe.flaps_blocked);
+    update(&mut rt, false);
+    assert_eq!((sim.value(LIFT).f[0], sim.value(MOMENT).f[0]), (0.8, -0.3));
+    // The live parameters take only usable values.
+    assert!(board.write(&mut rt, "tune/flap_lift_full", 0.9));
+    assert!((rt.airframe.flaps.lift.full - 0.9).abs() < 1e-6);
+    assert!(board.write(&mut rt, "tune/flap_lift_full", 9.0));
+    assert!((rt.airframe.flaps.lift.full - 0.9).abs() < 1e-6);
+}

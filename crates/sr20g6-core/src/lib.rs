@@ -15,6 +15,7 @@ pub mod condition;
 pub mod eis;
 pub mod elec;
 pub mod engine_health;
+pub mod flaps;
 pub mod fuel_feed;
 pub mod ignition;
 pub mod induction;
