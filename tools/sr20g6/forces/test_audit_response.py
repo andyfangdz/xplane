@@ -45,10 +45,44 @@ def sweep(reference=False, speed=90, trim=0, axis="pitch", slope=10, extent=.5, 
 
 
 class TestAudit(unittest.TestCase):
+    def test_trial_requires_matching_request_and_readback(self):
+        example = card()
+        example["acf"] = "Aircraft/SR20 G6 Field Trials/g133b/SR20_G6.acf"
+        example["request"] = dict(data=dict(aircraft=dict(path=example["acf"])))
+        audit.trace(example, "g133b")
+        for folder in (None, "g133a", "../g133b"):
+            with self.assertRaises(ValueError):
+                audit.trace(example, folder)
+        example["request"]["data"]["aircraft"]["path"] = "other.acf"
+        with self.assertRaises(ValueError):
+            audit.trace(example, "g133b")
+
     def test_pilot_card(self):
         result = audit.trace(card())
         self.assertEqual(len(result["pulses"]), 6)
         self.assertLess(result["peak_surface_error_deg"], 1e-6)
+
+    def test_center_motion_and_inferred_grip_use_distinct_ranges(self):
+        # A full-stroke 20 s trim sweep with the virtual pilot at center.
+        rows = [(i/10, i/100-1, 0.) for i in range(201)]
+        result = audit.following(rows)
+        self.assertAlmostEqual(result["center_delta"], .8165, places=4)
+        self.assertAlmostEqual(result["peak_center_per_s_500ms"], .068, delta=.002)
+        self.assertLess(result["fixed_grip_peak_deg"], .002)
+        self.assertGreater(result["remaining_travel"], .58)
+        shifted = audit.following((t, r, .8) for t, r, _ in rows)
+        self.assertLess(shifted["remaining_travel"], 0)
+        self.assertEqual(result["center_range"], shifted["center_range"])
+        slow = audit.following((2*t, r, 0) for t, r, _ in rows)
+        self.assertAlmostEqual(slow["peak_center_per_s_500ms"], .034, delta=.001)
+
+    def test_frozen_trim_and_missing_motion(self):
+        rows = [(i/10, -.4, .01*i) for i in range(9)]
+        self.assertEqual(audit.following(rows)["peak_center_per_s_500ms"], 0.)
+        for bad in (rows[:4], rows[:2]+rows[4:], rows[::-1], [*rows, (.9, 1.1, 0.)],
+                    [*rows, (.9, 0., float("nan"))]):
+            with self.assertRaises(ValueError):
+                audit.following(bad)
 
     def test_reject_bad_inputs_and_reversed_motion(self):
         for key, bad in (("time", 0), ("Q", -1), ("input_roll", .05), ("elevator_r", 1),

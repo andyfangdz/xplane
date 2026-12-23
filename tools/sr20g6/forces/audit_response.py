@@ -1,12 +1,17 @@
-"""Audit recorded SR20 G6 control doublets or signed Rhino force sweeps offline."""
+"""Audit SR20 control doublets, trim following or signed Rhino force sweeps offline."""
 import argparse
+from bisect import bisect_left
 import csv
 from itertools import groupby
 import json
 import math
 from pathlib import Path
+import sys
 
-import telemffb_profile as field
+if __package__:
+    from . import telemffb_profile as field
+else:
+    import telemffb_profile as field
 
 
 RATES = {"pitch": "Q", "roll": "P", "yaw": "R"}
@@ -29,10 +34,16 @@ def expected_surfaces(row):
     return elevator, elevator, left, -left, 20 * yaw
 
 
-def trace(log):
+def trace(log, trial=None):
     """Recompute all six pulse responses from controls.py samples."""
-    require(log["acf"].replace("\\", "/").endswith("/SR20 G6 Field Edition/SR20_G6.acf"),
-            "Wrong aircraft")
+    path = log["acf"].replace("\\", "/")
+    if trial is None:
+        require(path.endswith("/SR20 G6 Field Edition/SR20_G6.acf"), "Wrong aircraft")
+    else:
+        require(trial.isascii() and trial.isalnum(), "Invalid trial folder")
+        expected = f"Aircraft/SR20 G6 Field Trials/{trial}/SR20_G6.acf"
+        require(path == expected and log["request"]["data"]["aircraft"]["path"] == expected,
+                "Wrong trial aircraft")
     require(log["status"] == "observations_only" and log["restore_errors"] == [],
             "Incomplete control card or restoration error")
     phases = [(name, list(rows)) for name, rows in groupby(log["trace"], key=lambda r: r["phase"])]
@@ -177,17 +188,88 @@ def bench(device, reference=None):
     return dict(scope="signed static effort only", source=source, reference=ref_source, results=results)
 
 
+def following(points):
+    """Reconstruct the ideal grip and spring center. Time is simulator time.
+
+    The pilot commanded a virtual pitch input. Invert the profile's trim
+    subtraction to see if that command would still fit on a physical axis.
+    Do not clip the inferred grip. A negative margin identifies lost travel.
+    """
+    rows = list(points)
+    require(len(rows) > 3 and all(math.isfinite(t) and abs(trim) <= 1 and abs(u) <= 1
+                                  for t, trim, u in rows), "Invalid pitch input")
+    times = [t for t, _, _ in rows]
+    require(times[-1]-times[0] >= .5 and all(0 < y-x <= .21 for x, y in zip(times, times[1:])),
+            "Short trace or interrupted spring motion")
+    profile = field.settings()
+    table = json.loads(profile["joystick_trim_follow_curve_y"])["curves"][0]["points"]
+    curve = [(p["t"], p["offs"]) for p in table]
+    centers = [interpolate(curve, trim) for _, trim, _ in rows]
+    grip = [u+c for (_, _, u), c in zip(rows, centers)]
+    fixed = []
+    for (_, trim, _), c in zip(rows, centers):
+        # Hold physical grip at geometric zero while moving trim.
+        d = -c + (1-abs(c))*trim*(field.PITCH_UP if trim >= 0 else field.PITCH_DOWN)
+        fixed.append(d*(-25 if d >= 0 else -15))
+
+    def position(t):
+        i = bisect_left(times, t)
+        if i == 0 or i == len(times):
+            return centers[0] if i == 0 else centers[-1]
+        return interpolate([(times[i-1], centers[i-1]), (times[i], centers[i])], t)
+
+    # Exact extrema for a piecewise linear record occur when at least one
+    # end of the averaging window is a sampled breakpoint.
+    speeds = [abs(position(t+.5)-position(t))/.5 for s in times for t in (s, s-.5)
+              if times[0] <= t and t+.5 <= times[-1]]
+    return dict(samples=len(times), seconds=times[-1]-times[0],
+                center_range=[min(centers), max(centers)], center_delta=centers[-1]-centers[0],
+                peak_center_per_s_500ms=max(speeds),
+                grip_range=[min(grip), max(grip)], remaining_travel=1-max(map(abs, grip)),
+                fixed_grip_peak_deg=max(map(abs, fixed)))
+
+
+def spring(log):
+    """Require the original rigging or electric trim flight review first."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    try:
+        import rigging_card
+        import trim_flight
+    finally:
+        sys.path.pop(0)
+    if "pitch_travel" in log:
+        result = rigging_card.review(log)
+        phases = ("stop_up", "stop_down")
+        trim, axis = "trim_pitch", "input_pitch"
+        failures = result["errors"]
+    else:
+        result = trim_flight.score(log)
+        phases = ("approach", "go", "retrim")
+        trim, axis = "trim", "elevator"
+        failures = result["failures"]
+    data = {p: following((r["time"], r[trim], r[axis]) for r in log["trace"] if r["phase"] == p)
+            for p in phases}
+    return dict(scope="profile prediction in axis ratios, without hardware measurements",
+                version=log["version"], acf=log["acf"], source_failures=failures, phases=data)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(required=True, dest="action")
-    commands.add_parser("trace").add_argument("controls_json", type=Path)
+    recording = commands.add_parser("trace")
+    recording.add_argument("controls_json", type=Path)
+    recording.add_argument("--trial", help="Exact subfolder of SR20 G6 Field Trials")
+    tracking = commands.add_parser("spring")
+    tracking.add_argument("recording", type=Path, help="rigging.json or rocker.json")
     measure = commands.add_parser("bench")
     measure.add_argument("device_csv", type=Path)
     measure.add_argument("--reference", type=Path)
     args = parser.parse_args()
     try:
         if args.action == "trace":
-            result = trace(json.loads(args.controls_json.read_text(encoding="utf-8-sig")))
+            result = trace(json.loads(args.controls_json.read_text(encoding="utf-8-sig")), args.trial)
+        elif args.action == "spring":
+            result = spring(json.loads(args.recording.read_bytes()))
         else:
             with args.device_csv.open(encoding="utf-8-sig", newline="") as stream:
                 if args.reference:
