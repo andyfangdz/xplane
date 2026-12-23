@@ -28,6 +28,42 @@ def trace():
 
 
 class Landing(unittest.TestCase):
+    def test_first_frame_weight_must_refresh(self):
+        cached = dict(time=.003, kg=2600*l.t.KG, match=1, version=133, paused=0,
+                      path_override=0, servos=0, lock=1, toes=1)
+        for kg, valid in [(3150*l.t.KG, True), (2600*l.t.KG, False)]:
+            log = dict(version=133, trace=[])
+            frames = iter([cached, cached, dict(cached, time=.04, kg=kg)])
+
+            def read(api, log, phase):
+                row = next(frames)
+                log[phase].append(row)
+                return row
+
+            with patch.object(l, "read", read), patch.object(l.time, "sleep"):
+                if valid:
+                    l.wait_for_load(None, log)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "mass mismatch"):
+                        l.wait_for_load(None, log)
+            self.assertEqual(len(log["startup"]), 3)
+            self.assertEqual(log["trace"], [])
+
+    def test_touchdown_force_channels(self):
+        raw = dict.fromkeys(l.REFS.values(), 0.)
+        raw.update({l.REFS["tire_vertical"]: [0., 3300., 3400.] + [0.] * 7,
+                    l.REFS["aero_y_n"]: 7300., l.REFS["gear_y_n"]: 6700.})
+        for key in ("gear", "skid", *l.WHEELS):
+            raw[l.REFS[key]] = [0.] * 10
+        log = dict(trace=[], runway_ft=0)
+        sample = l.read(SimpleNamespace(get_batch=lambda refs: raw), log)
+        self.assertEqual(sample["tire_vertical"], [0., 3300., 3400.])
+        self.assertEqual((sample["aero_y_n"], sample["gear_y_n"]), (7300., 6700.))
+        raw[l.REFS["tire_vertical"]][2] = float("nan")
+        with self.assertRaisesRegex(ValueError, "Nonfinite telemetry"):
+            l.read(SimpleNamespace(get_batch=lambda refs: raw), log)
+        self.assertEqual(len(log["trace"]), 1)
+
     def test_progressive_is_time_based(self):
         inputs = []
         for gs in (12., 29.):
@@ -94,12 +130,23 @@ class Landing(unittest.TestCase):
                 return p
             paths = [save("a", self.stop_trace()), save("b", self.stop_trace(.26,3.)),
                      save("c", self.stop_trace(version=117)),
-                     save("d", dict(self.stop_trace(),technique="progressive"))]
+                     save("d", dict(self.stop_trace(),technique="progressive")),
+                     save("e", dict(self.stop_trace(),pilot_profile="revised")),
+                     save("f", dict(self.stop_trace(),flaps_pct=50)),
+                     save("g", dict(self.stop_trace(),roundout_ft=36.))]
             result = l.compare(paths)
             self.assertEqual(len(result["pairs"]),1)
             self.assertAlmostEqual(result["pairs"][0]["decel_delta_mps2"]["50-10"],1.)
             with self.assertRaises(ValueError):
                 l.compare([save("bad",dict(self.stop_trace(), status="rejected"))])
+
+    def test_brake_readback_uses_versioned_refs(self):
+        self.assertEqual(l.telemetry(134), l.REFS)
+        self.assertEqual(l.telemetry(135)["brake_factor"], l.t.MOD+"brake_factor")
+        self.assertEqual(l.telemetry(135)["brake_main_n"], l.t.MOD+"brake_main_n")
+        self.assertEqual(set(l.telemetry(138)) - set(l.telemetry(137)),
+                         {"rpm", "map_inhg", "shaft_w", "blade_deg"})
+        self.assertNotIn("brake_factor", l.REFS)
 
     def test_release_on_failure(self):
         values = dict.fromkeys([*l.REFS.values(), *l.c.FOREIGN, *l.POWER], 0.)
@@ -126,7 +173,7 @@ class Landing(unittest.TestCase):
         with (patch.object(l.t, "load"), patch.object(l.time, "sleep"),
               patch.object(l, "fly", side_effect=RuntimeError("fixture failure"))):
             with self.assertRaisesRegex(RuntimeError, "fixture failure"):
-                l.run(api, SimpleNamespace(fine_stop=6.5, rolling_co=.06), log)
+                l.run(api, SimpleNamespace(fine_stop=6.5, rolling_co=.06, version=l.VERSION), log)
         self.assertEqual(log["before"], log["after"])
         self.assertEqual(log["settings_before"], log["settings_after"])
         self.assertEqual(log["settings_readback"][l.REFS["min_pitch_deg"]], 6.5)
@@ -146,6 +193,18 @@ class Landing(unittest.TestCase):
     def test_crossing(self):
         a = l.crossing(dict(time=1, agl=52, along=8), dict(time=2, agl=46, along=20), "agl", 50)
         self.assertAlmostEqual(a["along"], 12)
+
+    def test_inclusive_runway_distances(self):
+        for key in ("roll_ft", "total_ft"):
+            for error in (-10.001, -10., -8., 8., 10., 10.001):
+                with self.subTest(key=key, error=error):
+                    log = dict(trace=trace(), brake_limit=.5)
+                    reference = dict(roll_ft=853., total_ft=2053.)
+                    reference[key] /= 1.+error/100.
+                    with patch.object(l, "targets", return_value=reference), redirect_stdout(io.StringIO()):
+                        l.score(log)
+                    self.assertEqual(log["status"], "out_of_tolerance" if abs(error) > 10.
+                                     else "within_tolerance_pending_log_review")
 
     def test_score_and_rejections(self):
         for edit in (None, {"kias": 85}, {"gamma": -1}, {"cross": 35}, {"left": .6}):
@@ -169,6 +228,46 @@ class Landing(unittest.TestCase):
             else:
                 self.assertEqual(throttle, 0)
         self.assertAlmostEqual(p.brake, .13)
+
+    def test_brake_ramp_only_changes_full_flap_squeeze(self):
+        self.assertEqual(l.pressure_rate(50, "gradual"), 1.5)
+        self.assertEqual(l.pressure_rate(100, "standard"), 1.5)
+        pilots = [l.Pilot(1., maximum=True, pressure_rate=l.pressure_rate(100, mode))
+                  for mode in ("standard", "gradual")]
+        data = trace()
+        for row in data:
+            a, b = [p.step(row.copy(), .1) for p in pilots]
+            self.assertEqual(a[:4], b[:4])
+            if pilots[0].nose is not None:
+                break
+            self.assertEqual(a, b)
+        self.assertAlmostEqual(pilots[0].brake, .15)
+        self.assertAlmostEqual(pilots[1].brake, .08)
+        for p in pilots:
+            p.brake = .6
+            p.step(dict(row, skid=[0., 1., 0.]), .1)
+            self.assertAlmostEqual(p.brake, .42)
+
+    def test_roundout_variant_keeps_power_and_braking_schedule(self):
+        self.assertEqual(l.roundout_height("original", 50), 50.)
+        self.assertEqual(l.roundout_height("revised", 50), 36.)
+        self.assertEqual(l.roundout_height("revised", 100), 50.)
+        for flaps in (50, 100):
+            self.assertEqual(l.roundout_height("later", flaps), l.roundout_height("revised", flaps))
+        old = l.Pilot(1., maximum=True)
+        test = l.Pilot(1., maximum=True, roundout_ft=42.)
+        changed = False
+        for r in trace():
+            a, b = r.copy(), r.copy()
+            x, y = old.step(a, .1), test.step(b, .1)
+            self.assertEqual(x[1:], y[1:])
+            if old.reduce is not None and "target_gamma" in a:
+                changed |= b["target_gamma"] < a["target_gamma"]
+        self.assertTrue(changed)
+        log = dict(trace=trace(), brake_limit=.5, pilot_variant=True)
+        with redirect_stdout(io.StringIO()):
+            l.score(log)
+        self.assertEqual(log["status"], "diagnostic_only")
 
 
 if __name__ == "__main__":

@@ -17,12 +17,16 @@ import controls as c
 import trial as t
 from release import VERSION
 
-KIAS = 100.
+BEST_KIAS = {3150: 100., 2600: 92.}  # POH Figure 3-1, clean with the propeller windmilling
+KIAS = BEST_KIAS[3150]
 # Card target: speed, flap ratio and scored window. main() sets them from the arguments.
-TARGET = dict(kias=KIAS, flaps=0., window=10.)
+TARGET = dict(kias=KIAS, flaps=0., window=10., weight=3150)
 # Midpoint of accessible full-fuel CG range, with the normal seat arms.
 LOADS = {"stations": (335., 295.), "fuel": (168., 168.)}
 FS = (2184*141.68 + 335*143.5 + 295*180 + 336*154.9)/3150
+LOADINGS = {3150: (LOADS, FS),
+            2600: ({"stations": (200., 0.), "fuel": (108., 108.)},
+                   (2184*141.68 + 200*143.5 + 216*154.9)/2600)}
 SETTINGS = {t.THROTTLE: 0., t.MIXTURE: .8, c.FLAPS: 0., t.REFS["trim"]: .16}
 REFS = {k: t.REFS[k] for k in (
     "time", "paused", "servos", "path_override", "running", "rpm", "fuel_kg_s", "blade_deg",
@@ -47,10 +51,18 @@ def limit(x, low, high):
     return min(high, max(low, x))
 
 
+def entry_pitch(target):
+    """Initial pilot axis, separate from trim and the flight path feedback."""
+    # At 120 KIAS the steady input was -0.092. Starting from neutral
+    # at 125 produced an initial pitch-up followed by a dive through
+    # the sink guard. Seed the control and its integrator together.
+    return -.10 if target["kias"] > 120 and not target["flaps"] else 0.
+
+
 class Pilot:
     """Regulate indicated speed using pilot pitch and keep the wings level."""
     def __init__(self):
-        self.pitch = self.roll = 0.
+        self.pitch, self.roll = entry_pitch(TARGET), 0.
         # The trim stays where the clean glide left it, so flaps need a
         # firm push.
         self.push = .7 if TARGET["flaps"] else .3
@@ -76,7 +88,7 @@ class Pilot:
                     roll=limit(self.roll - .048*s["bank"] - .014*s["P"], -.3, .3))
 
 
-def sample(api, log):
+def sample(api, log, *, profile=False):
     raw = api.get_batch(REFS.values())
     s = {k: raw[v][0] if isinstance(raw[v], list) else raw[v] for k, v in REFS.items()}
     s["fs"] = 141.68 + s["cg_offset_m"]/.0254
@@ -95,26 +107,29 @@ def sample(api, log):
         raise RuntimeError("Pilot control ownership lost")
     if abs(s["bank"]) > 18 or abs(s["pitch"]) > 15 or abs(s["fpm"]) > 3000:
         raise RuntimeError("Attitude or sink guard")
+    low, high = (1400, 10400) if profile else (3900, 6500)
     if s["time"] > 2 and (s["warning"] or not TARGET["kias"] - 18 < s["kias"] < TARGET["kias"] + 26
-                         or not 3900 < s["pa_ft"] < 6500 or not airframe_ok(s, log["version"], s["time"] > 6)):
+                         or not low < s["pa_ft"] < high or not airframe_ok(s, log["version"], s["time"] > 6)):
         raise RuntimeError("Glide envelope or configuration lost")
     return s
 
 
-def airframe_ok(s, version, flaps_due=True):
+def airframe_ok(s, version, flaps_due=True, target=None):
+    target = TARGET if target is None else target
+    weight = target["weight"]
     return (s["version"] == version and s["aircraft_match"] == s["active"] == 1
             and s["ias_override"] == s["ias_active"] == 1
-            and abs(s["kg"]-3150*t.KG) < 1.5 and abs(s["fs"]-FS) < .15
+            and abs(s["kg"]-weight*t.KG) < 1.5 and abs(s["fs"]-LOADINGS[weight][1]) < .15
             # The flaps take 4 s from up to full: give them 6 s after load.
-            and (abs(s["flaps"] - TARGET["flaps"]) < .01 or not flaps_due) and s["wind_mps"] < .3
+            and (abs(s["flaps"] - target["flaps"]) < .01 or not flaps_due) and s["wind_mps"] < .3
             and max(abs(s[k]) for k in ("throttle", "throttle_cmd", "thro_use")) < .01)
 
 
-def configured(s, version, windmill=False):
+def configured(s, version, windmill=False, target=None):
     # ENGN_running is X-Plane's engine-combustion indication, also read
     # by the plugin (sr20g6-field flight.rs). The ignition key stays in its original position.
     expected = 0 if windmill else 1
-    if not (airframe_ok(s, version) and s["running"] == s["coupled"] ==
+    if not (airframe_ok(s, version, target=target) and s["running"] == s["coupled"] ==
             s["prop_override"] == s["throttle_override"] == expected):
         return False
     if not windmill:
@@ -171,17 +186,19 @@ def power_ready(api, log, s):
     return False
 
 
-def stable(s):
-    return (abs(s["kias"]-TARGET["kias"]) < .7 and abs(s["bank"]) < 2 and abs(s["beta"]) < 2
+def stable(s, target=None):
+    target = TARGET if target is None else target
+    return (abs(s["kias"]-target["kias"]) < .7 and abs(s["bank"]) < 2 and abs(s["beta"]) < 2
             and abs(s["g"]-1) < .04 and abs(s["Q"]) < .5 and s["fpm"] < -200)
 
 
-def measure(rows, windmill=False):
+def measure(rows, windmill=False, target=None):
     """Use horizontal travel over geometric altitude lost, with no POH fit."""
+    target = TARGET if target is None else target
     a, b = rows[0], rows[-1]
     elapsed = b["time"]-a["time"]
     loss = a["elevation_m"]-b["elevation_m"]
-    if (elapsed < TARGET["window"] or len(rows) < 4*TARGET["window"] or loss <= 0 or not all(map(stable, rows))
+    if (elapsed < target["window"] or len(rows) < 4*target["window"] or loss <= 0 or not all(stable(s, target) for s in rows)
             or abs(b["kias"]-a["kias"]) > .30
             or abs(b["tas_mps"]-a["tas_mps"]) > .30
             or max(s["fpm"] for s in rows) - min(s["fpm"] for s in rows) > 80):
@@ -217,10 +234,17 @@ def measure(rows, windmill=False):
                   horizontal_m=distance, displacement_m=chord, loss_m=loss, sink_fpm=loss/elapsed/.00508,
                   horizontal_mps=distance/elapsed, vertical_mps=-loss/elapsed,
                   kias_change=b["kias"]-a["kias"])
+    # Separate the effect of entering and leaving the measured segment
+    # at slightly different true speeds. The comparison to Figure 3-1
+    # always uses the geometric glide ratio, never this diagnostic.
+    energy_delta = (a["tas_mps"]**2-b["tas_mps"]**2)/(2*9.80665)
+    result.update(tas_change_mps=b["tas_mps"]-a["tas_mps"], speed_loss_m=energy_delta,
+                  energy_ratio=distance/(loss+energy_delta) if loss+energy_delta > 0 else None)
     if windmill:
-        if not all(configured(s, a["version"], True) for s in rows):
+        if not all(configured(s, a["version"], True, target) for s in rows):
             return None
-        result.update(windmill_glide_ratio=distance/loss, reference_approx_ratio=9.,
+        at_reference = target["kias"] == BEST_KIAS[target["weight"]] and target["flaps"] == 0.
+        result.update(windmill_glide_ratio=distance/loss, reference_approx_ratio=9. if at_reference else None,
                       minimum_prop_rpm=min(s["prop_rpm"] for s in rows),
                       max_abs_fuel_kg_s=max(abs(s["fuel_kg_s"]) for s in rows))
     else:
@@ -262,7 +286,7 @@ def fly(api, log):
     raise TimeoutError("No continuous ten-second stabilized glide")
 
 
-def run(api, args, log):
+def run(api, args, log, *, profile_flight=None):
     t.load(api, args, log)
     guards = [c.LOCK, *c.FOREIGN, REFS["mixture_override"], REFS["fuel_flow_override"]]
     names = [*guards, *c.YOKE.values(), *SETTINGS]
@@ -272,7 +296,7 @@ def run(api, args, log):
             or api.get_scalar(t.MOD+"version") != args.version):
         raise RuntimeError("Existing control override or unexpected version")
     api.command("sim/autopilot/servos_fdir_yawd_off", .2)
-    for name, weights in LOADS.items():
+    for name, weights in LOADINGS[TARGET["weight"]][0].items():
         ref = t.WT+name
         target = [v*t.KG for v in weights]+[0.]*(len(api.get_raw(ref))-len(weights))
         api.set_dataref(ref, target)
@@ -286,12 +310,18 @@ def run(api, args, log):
         api.set_dataref(c.LOCK, 1)
         if api.get_scalar(c.LOCK) != 1:
             raise RuntimeError("Pilot input control unavailable")
-        for ref in c.YOKE.values():
-            api.set_dataref(ref, 0.)
+        log["entry_pitch_axis"] = entry_pitch(TARGET)
+        for axis, ref in c.YOKE.items():
+            api.set_dataref(ref, log["entry_pitch_axis"] if axis == "pitch" else 0.)
+        if log["entry_pitch_axis"] and not abs(api.get_scalar(c.YOKE["pitch"])-log["entry_pitch_axis"]) <= .002:
+            raise RuntimeError("Initial pitch command not acquired")
         for ref, value in SETTINGS.items():
             api.set_dataref(ref, TARGET["flaps"] if ref == c.FLAPS else value)
         t.pause(api, False, 12)
-        fly(api, log)
+        if profile_flight is None:
+            fly(api, log)
+        else:
+            profile_flight(api, log)
     finally:
         errors = log["restore_errors"] = []
         try:
@@ -318,6 +348,9 @@ def run(api, args, log):
         after = log["after"] = api.get_batch([t.PAUSED, *names])
         if errors or not after[t.PAUSED] or any(abs(after[r]-v) > .01 for r, v in before.items()):
             raise RuntimeError("Check pause and pilot-control restoration in glide.json")
+    if profile_flight is not None:
+        log["status"] = "profile_pending_log_review"
+        return
     if log.get("friction") is not None:
         log["status"] = "diagnostic_only"
         return
@@ -333,21 +366,31 @@ def main():
     parser.add_argument("--windmill", action="store_true", help="Cut mixture after confirming running idle")
     parser.add_argument("--offset", type=float, default=790.)
     parser.add_argument("--friction", type=float, help="Temporary windmilling loss ratio, diagnostic use only")
-    parser.add_argument("--kias", type=float, default=KIAS, help="Glide speed, 75 to 110 KIAS")
+    parser.add_argument("--weight", type=int, default=3150, choices=sorted(BEST_KIAS))
+    parser.add_argument("--kias", type=float,
+                        help="75 to 110 KIAS, up to 125 only for clean windmilling observations")
     parser.add_argument("--flaps", type=int, choices=[0, 50, 100], default=0)
     parser.add_argument("--window", type=float, default=10., help="Scored stable window, 10 to 30 s")
     args = parser.parse_args()
-    if not 75 <= args.kias <= 110 or not 10 <= args.window <= 30:
-        parser.error("Speed 75 to 110 KIAS, window 10 to 30 s")
-    TARGET.update(kias=args.kias, flaps=args.flaps/100, window=args.window)
+    if args.kias is None:
+        args.kias = BEST_KIAS[args.weight]
+    upper = 125 if args.windmill and not args.flaps and args.friction is None else 110
+    if not 75 <= args.kias <= upper or not 10 <= args.window <= 30:
+        parser.error(f"Speed 75 to {upper} KIAS, window 10 to 30 s")
+    TARGET.update(kias=args.kias, flaps=args.flaps/100, window=args.window, weight=args.weight)
     if args.friction is not None and (not args.windmill or not .25 <= args.friction <= 1.):
         parser.error("Friction probes require --windmill and a ratio of 0.25 to 1.0")
     args.baseline, args.climbing, args.alt, args.lead = False, False, 6000, 0.
     args.out.mkdir(parents=True, exist_ok=False)
-    request = t.request(args, {"ktas": args.kias*1.1})
-    request["data"]["lle_air_start"]["pitch_in_degrees"] = 3.
+    # Above the normal sweep, allow for speed shed while the initial
+    # level flight transitions to a descent. Keep all the same guards
+    # and score only the subsequent unpowered, stabilized segment.
+    extra = 4. if args.kias > 115 else 0.
+    request = t.request(args, {"ktas": (args.kias + extra)*1.1})
+    request["data"]["lle_air_start"]["pitch_in_degrees"] = 1. if extra else 3.
     log = dict(status="incomplete", version=args.version, windmill=args.windmill, request=request, sample_refs=REFS,
-               friction=args.friction, trace=[], target_kias=args.kias, flaps_pct=args.flaps, window_s=args.window, target_fs=FS, source=__doc__,
+               friction=args.friction, trace=[], target_kias=args.kias, flaps_pct=args.flaps, window_s=args.window,
+               weight_lb=args.weight, target_fs=LOADINGS[args.weight][1], source=__doc__,
                script_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
     with (args.out/"glide.json").open("x", encoding="utf8") as stream:
         try:

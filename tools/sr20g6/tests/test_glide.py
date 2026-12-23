@@ -28,6 +28,38 @@ def windmill_trace():
 
 
 class GlideTests(unittest.TestCase):
+    def test_handbook_reference_depends_on_weight_and_flaps(self):
+        weights, fs = g.LOADINGS[2600]
+        self.assertEqual(sum(map(sum, weights.values())) + 2184, 2600)
+        self.assertAlmostEqual(fs, 142.92, delta=.01)
+        rows = [dict(r, kg=2600*g.t.KG, fs=fs, kias=92.) for r in windmill_trace()]
+        self.assertIsNone(g.measure(rows, True))
+        with patch.dict(g.TARGET, weight=2600, kias=92.):
+            self.assertEqual(g.measure(rows, True)["reference_approx_ratio"], 9.)
+            g.TARGET["kias"] = 92.3
+            self.assertIsNone(g.measure(rows, True)["reference_approx_ratio"])
+            g.TARGET.update(kias=92., flaps=.5)
+            self.assertIsNone(g.measure([dict(r,flaps=.5) for r in rows], True)["reference_approx_ratio"])
+
+    def test_energy_diagnostic_does_not_replace_geometric_ratio(self):
+        rows = windmill_trace()
+        for r in rows:
+            r["tas_mps"] -= .02*r["time"]
+        result = g.measure(rows, True)
+        self.assertAlmostEqual(result["windmill_glide_ratio"], 11.)
+        self.assertGreater(result["speed_loss_m"], 0.)
+        self.assertAlmostEqual(result["energy_ratio"], 550 / (50 + (55.2**2 - 55**2)/(2*9.80665)))
+        rows[-1]["tas_mps"] -= .11
+        self.assertIsNone(g.measure(rows, True))
+
+    def test_high_speed_entry_seeds_inputs_and_keeps_trim(self):
+        self.assertEqual(g.entry_pitch(dict(kias=120, flaps=0)), 0.)
+        self.assertEqual(g.entry_pitch(dict(kias=110, flaps=1.)), 0.)
+        with patch.dict(g.TARGET, kias=125., flaps=0.):
+            self.assertEqual(g.Pilot().pitch, -.1)
+            self.assertEqual(g.SETTINGS[g.t.REFS["trim"]], .16)
+            self.check_cleanup(False)
+
     def test_smooth_entry_and_instantaneous_path_damping(self):
         # First two seconds of the original 118b entry had VSI lag.
         # Ensure small first input and recovery before the gauge catches up.
@@ -149,6 +181,7 @@ class GlideTests(unittest.TestCase):
             state[g.t.PAUSED] = on
 
         def interrupt(api, log):
+            self.assertEqual(state[g.c.YOKE["pitch"]], g.Pilot().pitch)
             state[g.t.MIXTURE] = 0.
             log["cutoff_s"] = 3.
             raise RuntimeError("interruption")

@@ -13,6 +13,25 @@ import takeoff as card
 import static as sweep
 
 
+class ScreenClockTests(unittest.TestCase):
+    def test_partial_clock_write_is_always_restored(self):
+        from unittest.mock import Mock
+        api = Mock()
+        log = dict(screen=dict(armed=True, changes=[]))
+        ground = card.SCREEN_REFS["ground_rate"]
+        api.get_batch.side_effect = [{card.RATE: 4, ground: 2}, {card.RATE: 1, ground: 1}]
+        with self.assertRaisesRegex(RuntimeError, "rate"):
+            card.screen_rate(api, log, 4)
+        errors = []
+        card.restore_clock(api, log, errors)
+        self.assertEqual(errors, [])
+        self.assertTrue(log["screen"]["restored"])
+        api.set_dataref.assert_called_with(card.RATE, 1)
+        api.get_batch.side_effect = RuntimeError("unavailable")
+        card.restore_clock(api, log, errors)
+        self.assertIn("unavailable", errors[0])
+
+
 class Fixture:
     def __init__(self):
         self.values = dict.fromkeys([*card.REFS.values(), *card.c.FOREIGN, *card.c.POWER, card.PUMP], 0)
@@ -22,6 +41,7 @@ class Fixture:
             "true_psi": 209.6, "running": [1], "path_override": [0], "rpm": [2700],
             "kg": 3150 * card.t.KG, "oat_c": 14.66, "pa_ft": 171,
             "fuel_kg_s": [19.9145 * card.t.KG / 600], "gear": [1, 1, 1], "pump": [0],
+            "tire_vertical": [750., 6100., 5800.], "tire_deflection": [.004, .025, .023],
         }.items()})
         for name in card.LOADING:
             self.values[card.t.WT + name] = [0.] * 9
@@ -63,14 +83,37 @@ class Fixture:
         return {k: self.values[k] for k in names}
 
 
-def run_sample(api):
+def run_sample(api, **options):
     log = dict(settling=[], runup=[], trace=[], version=110)
     with patch.object(card.t, "load"), patch.object(card.time, "sleep"), redirect_stdout(io.StringIO()):
-        card.run(api, SimpleNamespace(version=110), log)
+        card.run(api, SimpleNamespace(version=110, **options), log)
     return log
 
 
 class TakeoffTest(unittest.TestCase):
+    def test_gear_rates_keep_sign_and_wheel_identity(self):
+        api = Fixture()
+        api.values[card.REFS["paused"]] = 0
+        api.values[card.c.LOCK] = 1
+        api.values.update({card.GEAR_MOTION["deflection_rate_mps"]: [0., -.12, .03],
+                           card.GEAR_MOTION["vertical_mps"]: .05, card.GEAR_MOTION["frame_s"]: .006})
+        log = dict(trace_refs=card.REFS | card.GEAR_MOTION, settling=[])
+        s = card.read(api, log, "settling")
+        self.assertEqual((s["deflection_rate_mps_left"], s["deflection_rate_mps_right"]), (-.12, .03))
+        self.assertEqual(s["vertical_mps"], .05)
+
+    def test_rotation_loads_are_individual_finite_samples(self):
+        api = Fixture()
+        flight = run_sample(api)
+        r = flight["trace"][0]
+        self.assertEqual((r["tire_vertical_nose"], r["tire_vertical_left"], r["tire_vertical_right"]),
+                         (750., 6100., 5800.))
+        self.assertEqual(r["tire_deflection_left"], .025)
+        self.assertEqual(flight["trace"][-1]["gear_right"], 0)
+        api.values[card.REFS["tire_vertical"]][2] = float("nan")
+        with self.assertRaisesRegex(RuntimeError, "Nonfinite telemetry"):
+            run_sample(api)
+
     def test_weather_and_poh(self):
         data = card.request()["data"]
         self.assertEqual(data["runway_start"], {"airport_id": "KCDW", "runway": "22"})
@@ -80,6 +123,17 @@ class TakeoffTest(unittest.TestCase):
         self.assertEqual(card.reference(500, 5)["roll_ft"], (1503+1623+1653+1784)/4)
         with self.assertRaises(ValueError):
             card.reference(-1, 15)
+
+    def test_independent_takeoff_runway(self):
+        data = card.request(field="KMMU", oat=5.)["data"]
+        self.assertEqual(data["runway_start"], {"airport_id": "KMMU", "runway": "23"})
+        met = data["weather"]["definition"]
+        self.assertAlmostEqual(met["elevation_in_meters"], 187 * .3048)
+        self.assertAlmostEqual(met["latitude_in_degrees"], 40.8064135)
+        self.assertEqual(met["temperature_in_degrees_celsius"], 5.)
+        self.assertAlmostEqual(card.pressure_altitude(1013.25, 187.), 187.)
+        with self.assertRaises(KeyError):
+            card.request(field="unsupported")
 
     def test_runway_projection(self):
         angle = math.radians(209)
@@ -91,6 +145,31 @@ class TakeoffTest(unittest.TestCase):
         self.assertAlmostEqual(s["ft"], 100*card.FEET)
         self.assertAlmostEqual(s["lateral_m"], 0)
         self.assertEqual(s["error_deg"], -1)
+
+    def test_interpolation_removes_anticipation_and_preserves_cue(self):
+        for ms in (1, 15, 29):
+            start, end = 1 + (ms-30)/1000, 1 + ms/1000
+            pair = [dict(time=t, kias=71.+2*(t-1)) for t in (start, end)]
+            self.assertAlmostEqual(card.cue_time(*pair, 71.), 1.)
+        with self.assertRaises(ValueError):
+            card.cue_time(*pair, 69.)
+        log = run_sample(Fixture(), interpolate_cue=True)
+        crossing = next(r for r in log["trace"] if r["kias"] >= 71)
+        self.assertLessEqual(log["cue_time_s"], crossing["time"])
+        at_cue = dict(crossing, time=log["cue_time_s"], stick_pitch=0.)
+        self.assertEqual(card.pilot(at_cue, log["cue_time_s"], 6., .04, 81, .33, .17,
+                                    interpolated=True)["pitch"], 0.)
+
+    def test_inclusive_runway_distances(self):
+        for key in ("roll_ft", "total_ft"):
+            for error in (-10.001, -10., -8., 8., 10., 10.001):
+                with self.subTest(key=key, error=error):
+                    log = run_sample(Fixture())
+                    log["target"].update(roll_ft=1710., total_ft=2560.)
+                    log["target"][key] /= 1.+error/100.
+                    card.score(log)
+                    self.assertEqual(log["status"], "out_of_tolerance" if abs(error) > 10.
+                                     else "within_tolerance_pending_log_review")
 
     def test_event_brackets(self):
         log = run_sample(Fixture())
@@ -109,6 +188,28 @@ class TakeoffTest(unittest.TestCase):
         card.score(log)
         self.assertEqual(log["status"], "rejected")
         self.assertEqual(log["rejections"], ["wheel recontact", "engine"])
+
+    def test_first_liftoff_can_precede_sampled_wheels_clear(self):
+        log = run_sample(Fixture())
+        rows = log["trace"]
+        first = next(i for i, r in enumerate(rows) if not r["wheels"])
+        for i, r in enumerate(rows):
+            r.update(wheels_off=7 + int(i >= first - 1) + int(i >= first), brake_phase=0)
+        card.score(log)
+        self.assertEqual(log["measured"]["roll_bracket_ft"], [rows[i]["ft"] for i in (first-2, first-1)])
+        self.assertEqual(log["measured"]["liftoff_kias"], sum(rows[i]["kias"] for i in (first-2, first-1))/2.)
+        self.assertEqual(card.check_recorder(log, "takeoff")["failures"], ["frame wheel recontact"])
+        rows[first-1]["wheels_off"] = 7
+        card.score(log)
+        self.assertAlmostEqual(log["measured"]["roll_ft"], 1710.)
+        window, = card.departure_windows(rows)
+        self.assertEqual((window["first"], window["last"]), (1, 2))
+        rows[first]["wheels_off"] = 7
+        card.score(log)
+        self.assertAlmostEqual(log["measured"]["roll_ft"], 1710.)
+        rows[first+1]["ft"] = rows[first]["ft"]
+        with self.assertRaisesRegex(ValueError, "departure bracket"):
+            card.score(log)
 
     @staticmethod
     def stick(state, rotating, dt=.04, weight=3150, **change):
@@ -149,6 +250,39 @@ class TakeoffTest(unittest.TestCase):
         self.assertEqual(log["target"]["liftoff_kias"], 75)
         self.assertEqual(log["target"]["crossing_kias"], 81)
         self.assertEqual(log["status"], "diagnostic_only")
+
+    def test_later_cue_preserves_inputs_outside_light_rotation(self):
+        settings = card.pilot_settings
+        self.assertEqual(settings(3150, "later", "whole"), settings(3150, "later"))
+        self.assertEqual(settings(2600, "later", "whole"),
+                         settings(2600, "later") | dict(rotate_kias=63., climb_pitch=8.5))
+        with self.assertRaises(ValueError):
+            settings(2600, "original", "whole")
+        self.assertEqual(settings(3150, "later"), settings(3150, "revised"))
+        self.assertEqual(settings(2600, "later"),
+                         settings(2600, "revised") | dict(rotate_kias=63.25, climb_pitch=8.65))
+        self.assertEqual(settings(2600, "original")["rotate_kias"], 61.)
+        self.assertEqual(settings(2600, "revised")["rotate_kias"], 62.)
+        with self.assertRaises(ValueError):
+            settings(2600, "unknown")
+
+    def test_revised_pilot_preserves_original_and_book_speeds(self):
+        for weight, cue, target in ((3150, 71., (75, 81)), (2600, 62., (69, 75))):
+            original = card.pilot_settings(weight, "original")
+            revised = card.pilot_settings(weight, "revised")
+            self.assertEqual(revised["rotate_kias"], cue)
+            self.assertEqual(original["rotate_kias"], 71. if weight == 3150 else 61.)
+            self.assertGreater(original["climb_pitch"], revised["climb_pitch"])
+            ref = card.reference(0, 15, weight)
+            self.assertEqual((ref["liftoff_kias"], ref["crossing_kias"]), target)
+        for lift, status in ((None, "within_tolerance_pending_log_review"), (.12, "diagnostic_only")):
+            log = dict(settling=[], runup=[], trace=[], version=131)
+            api = Fixture()
+            api.values[card.REFS["version"]] = 131
+            with patch.object(card.t, "load"), patch.object(card.time, "sleep"), redirect_stdout(io.StringIO()):
+                card.run(api, SimpleNamespace(pilot="revised", lift=lift), log)
+            self.assertEqual(log["pilot_profile"], "revised")
+            self.assertEqual(log["status"], status)
 
     def test_diagnostic_opt_in_and_restore(self):
         class Tuning(Fixture):

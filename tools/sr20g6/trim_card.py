@@ -132,6 +132,7 @@ def main():
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--port", required=True, type=int)
     parser.add_argument("--version", type=int, default=VERSION)
+    parser.add_argument("--acf", default=t.PATH, help="Expected relative aircraft path")
     parser.add_argument("--offset", type=float, default=790.)
     args = parser.parse_args()
     args.baseline, args.climbing, args.alt, args.lead = False, False, 6000, 0.
