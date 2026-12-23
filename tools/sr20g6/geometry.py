@@ -5,8 +5,10 @@ from math import copysign, cos, hypot, pi, radians, sin, tan
 from pathlib import Path
 
 if __package__:
+    from . import convenience_lights
     from .airframe import MAIN_AXLE_Z_FT, NOSE_AXLE_Z_FT, SETTINGS, TRACK_FT
 else:
+    import convenience_lights
     from airframe import MAIN_AXLE_Z_FT, NOSE_AXLE_Z_FT, SETTINGS, TRACK_FT
 
 
@@ -304,5 +306,6 @@ def convert(package: Path):
     output.extend(f"IDX {i}" for i in ids)
     output.append(f"TRIS {len(indices)} {len(ids)}")
     output.extend(transform_command(row) for row in rows[commands:])
+    convenience_lights.wing_tips(output)
     path.write_bytes(("\n".join(output)+"\n").encode("ascii"))
     return {"blade_diameter_in": 74, "trim_triangles": len(ids)//3, "cowling_shift_m": NOSE_SHIFT}

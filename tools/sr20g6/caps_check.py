@@ -5,7 +5,7 @@ from pathlib import Path
 import time
 
 import caps
-from lifecycle import verify_aircraft
+from lifecycle import field_path, verify_aircraft
 import trial as t
 from release import VERSION
 
@@ -42,7 +42,8 @@ def sample(api, log, phase):
 
 def run(api, log):
     api.refresh_catalogs()
-    verify_aircraft(api)
+    acf = field_path(log.get("acf", t.PATH), log["version"])
+    verify_aircraft(api, acf)
     api.require_datarefs(READ.values())
     for cmd in (DISCONNECT,*caps.COMMANDS,"sim/operation/pause_on","sim/operation/pause_off"):
         if cmd not in api.commands:
@@ -71,7 +72,7 @@ def run(api, log):
             raise TimeoutError("Did not reach the simulator test entry speed")
         api.command(DISCONNECT,.2)
         time.sleep(.35)
-        verify_aircraft(api)
+        verify_aircraft(api, acf)
         entry = log["entry"] = sample(api,log,"entry")
         if (entry["servos"] or entry["pin"] or not entry["cover"] or entry["handle"]
                 or entry["native"] or entry["deployed"] or not 85 < entry["kias"] < 130
@@ -114,11 +115,12 @@ def run(api, log):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--version",type=int,default=VERSION)
+    p.add_argument("--acf", default=t.PATH)
     p.add_argument("--port",type=int,required=True)
     p.add_argument("--out",type=Path,required=True)
     args = p.parse_args()
     args.out.mkdir(parents=True,exist_ok=True)
-    log = dict(status="incomplete",version=args.version,trace=[],refs=READ)
+    log = dict(status="incomplete",version=args.version,trace=[],refs=READ,acf=args.acf)
     with (args.out/"caps.json").open("x",encoding="utf8") as stream:
         try:
             with t.XPlaneApi(args.port,workers=24,timeout=5) as api:

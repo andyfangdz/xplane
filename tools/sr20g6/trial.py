@@ -45,6 +45,9 @@ REFS = {
     "alpha": POS + "alpha", "beta": POS + "beta", "hdg": POS + "mag_psi",
     "trim": "sim/cockpit2/controls/elevator_trim",
     "flaps": "sim/cockpit2/controls/flap_system_deploy_ratio",
+    "flap_cd": "sim/aircraft/controls/acf_flap_cd",
+    "flap_cm": "sim/aircraft/controls/acf_flap_cm",
+    "brake_co": "sim/aircraft/overflow/acf_brake_co",
     "kg": WT + "total", "fuel": WT + "fuel", "stations": WT + "stations",
     "cg_offset_m": "sim/flightmodel2/misc/cg_offset_z",
     "throttle": THROTTLE, "mixture": MIXTURE,
@@ -96,10 +99,26 @@ TUNABLE = [ACF + n for n in (
 TUNABLE += [MOD + "tune/" + n for n in (
     "peak_lever", "peak_density_power", "economy", "lean_knee", "lean_fuel_slope", "lean_power_slope",
     "best_power", "full_rich", "rich_loss", "power_gain", "fuel_gain", "wing_e", "warm_map",
-    "prop_loss", "prop_loss_fade_from", "prop_loss_fade_to", "brake_hold", "brake_rolling",
-    "flap_lift_half", "flap_lift_full", "flap_moment_half", "flap_moment_full")]
+    "prop_loss", "prop_loss_fade_from", "prop_loss_fade_to", "brake_hold", "brake_rolling", "brake_fast",
+    "flap_lift_half", "flap_lift_full", "flap_moment_half", "flap_moment_full", "wash_arm_m")]
 PARTS = 56  # every wing-type part is recorded with a card
 SETTING = re.compile(r"(?P<name>[^\[=*]+)(\[(?P<first>\d+)(:(?P<end>\d+))?\])?(?P<scale>\*)?=(?P<value>[-+.\deE]+)$")
+
+
+def field_trial(path, version, *, first="a", probe=False):
+    """Match an exact private Field trial, never the installed pilot copy.
+
+    Series U continues version 139 after r139z. Only the three observers
+    for the read-only frame probe opt into the instrumented Z copy.
+    """
+    if not isinstance(version, int) or not 100 <= version <= 999 or not re.fullmatch("[a-z]", first):
+        return False
+    match = re.fullmatch(r"Aircraft/SR20 G6 Field Trials/([a-z])(\d{3})([a-z])/SR20_G6\.acf", path)
+    if not match or match[2] != str(version):
+        return False
+    if match[1] == "r":
+        return match[3] >= first
+    return version == 139 and (match[1] == "u" or (probe and match[1] == "t" and match[3] == "z"))
 
 
 def rows(name):
@@ -225,13 +244,17 @@ def request(args, target):
     pa = geometric(args, args.alt - target.get("fpm", 0) * args.lead / 60)
     # Optional offshore start within the simulated SR20's range of KLAX.
     # Ordinary performance cards retain their original equatorial fixture.
-    lat, lon = (32., -121.) if getattr(args, "wb_route", False) else (0., -140.)
+    offshore = getattr(args, "wb_route", False)
+    lat, lon = (32., -121.) if offshore else (0., -140.)
+    # The equatorial start needs an elevation correction in the test build.
+    # Applying it southwest of KLAX adds the whole 790 ft to pressure altitude.
+    offset = args.offset if args.offset is not None else (0. if offshore else 790.)
     tas = (target["kias"] / (1 - 6.87535e-6 * pa) ** 2.128 if args.climbing
            else target["ktas"]) * MPS
     return {"data": {
         "aircraft": {"path": getattr(args, "acf", PATH)},
         "lle_air_start": {"latitude": lat, "longitude": lon, "heading_true": 60.0,
-                          "elevation_in_meters": (pa + args.offset) * .3048,
+                          "elevation_in_meters": (pa + offset) * .3048,
                           "speed_in_meters_per_second": tas, "pitch_in_degrees": 4.0 if args.climbing else 1.0},
         "engine_status": {"all_engines": {"running": True}},
         "local_time": {"day_of_year": 200, "time_in_24_hours": 12.0},
@@ -279,7 +302,11 @@ def load(api, args, log):
             raise
         log["reload_connection_ended"] = str(exc)
     pause(api, True, 120)
-    time.sleep(3)
+    # Runway screens can verify a new, stationary flight directly. Keep the
+    # usual delay and optional instrument discovery for all regular flights.
+    screen = bool(log.get("screen")) and "runway_start" in log["request"]["data"] and not args.baseline
+    if not screen:
+        time.sleep(3)
     refs = dict(REFS)
     if not args.baseline:
         refs.update(active=MOD + "active", version=MOD + "version",
@@ -294,6 +321,13 @@ def load(api, args, log):
             log["acf"] = path.split(b"\0")[0].decode().replace("\\", "/")
             if not log["acf"].endswith(getattr(args, "acf", PATH)):
                 raise XPlaneApiError(f"Wrong or loading aircraft {log['acf']!r}")
+            if screen:
+                names = [PAUSED, REFS["time"], POS+"groundspeed", MOD+"version"]
+                state = api.get_batch(names)
+                if not (state[PAUSED] == 1 and 0 <= state[REFS["time"]] < 2.
+                        and abs(state[POS+"groundspeed"]) < 1. and state[MOD+"version"] == args.version):
+                    raise XPlaneApiError(f"Runway start not ready: {state}")
+                log["screen"]["ready"] = state
             break
         except XPlaneApiError:
             if time.monotonic() >= deadline:
@@ -303,7 +337,8 @@ def load(api, args, log):
         raise RuntimeError("Pause lost during aircraft initialization")
     if args.baseline and MOD + "version" in api.datarefs:
         raise RuntimeError("Plugin present on ACF-only baseline")
-    refs.update({key: ref for key, ref in OPTIONAL.items() if ref in live(api, OPTIONAL.values())})
+    if not screen:
+        refs.update({key: ref for key, ref in OPTIONAL.items() if ref in live(api, OPTIONAL.values())})
     log["refs"] = refs
 
 
@@ -411,6 +446,43 @@ def restore(api, log):
             raise RuntimeError(f"Setting not restored: {name}")
 
 
+def require_live_heading(args):
+    """Wait for live instruments across site changes on 1.39 systems flights."""
+    return (getattr(args, "wb_route", False)
+            or (getattr(args, "version", 0) == 139 and not getattr(args, "baseline", False)
+                and field_trial(getattr(args, "acf", ""), 139)))
+
+
+def synchronize_heading(api, log, verify):
+    """Issue HDG SYNC against a live compass before the first heading hold."""
+    if not verify:
+        api.command("sim/autopilot/heading_sync", .2)
+        return
+    # On a scenery change X-Plane can acknowledge unpause and every AP
+    # command while time, magnetic heading and indicated airspeed are still
+    # frozen. North itself is a valid heading. Do not use a nonzero test.
+    deadline = time.monotonic() + 45
+    entry = log["paused"][-1]["time"]
+    while True:
+        row = snapshot(api, log, "before_sync")
+        if row["paused"] or row["path_override"]:
+            raise RuntimeError("Lost control of route start before heading sync")
+        elapsed = row["time"]-entry
+        if (elapsed > 2 or abs(row["bank"]) > 20 or abs(row["fpm"]) > 3500
+                or time.monotonic() >= deadline):
+            raise RuntimeError("No stable first frame before heading sync")
+        if (elapsed >= .05 and 70 < row["kias"] < 195 and row["running"]
+                and row["avionics"] and row["rpm"] > 1500 and 0 <= row["hdg"] <= 360):
+            break
+        time.sleep(.04)
+    api.command("sim/autopilot/heading_sync", .2)
+    dial = api.get_scalar(AP+"heading_dial_deg_mag_pilot")
+    error = abs((dial-row["hdg"]+180) % 360-180)
+    log["heading_sync"] = dict(dial=dial, magnetic=row["hdg"], error=error, elapsed=elapsed)
+    if not error <= 3:
+        raise RuntimeError("Heading bug did not follow the live compass")
+
+
 def setup(api, args, log):
     t = log["target"]
     pre = snapshot(api, log, "paused")
@@ -458,7 +530,7 @@ def setup(api, args, log):
     if not layers or any(abs(v) > .05 for layer in layers for v in layer):
         raise RuntimeError("Expected calm, turbulence-free wind layers")
     pause(api, False, 90)
-    api.command("sim/autopilot/heading_sync", .2)
+    synchronize_heading(api, log, require_live_heading(args))
     api.command("sim/autopilot/heading", .2)
     api.command("sim/autopilot/" + ("level_change" if args.climbing else "altitude_hold"), .2)
     api.command("sim/autopilot/servos_on", .2)
@@ -686,7 +758,7 @@ def main():
     parser.add_argument("--wb-route", action="store_true", help="Offshore test start for MFD fuel forecasts")
     parser.add_argument("--baseline", action="store_true")
     parser.add_argument("--version", type=int, default=VERSION)
-    parser.add_argument("--offset", type=float, default=790., help="Air-start elevation bias, ft (default +790)")
+    parser.add_argument("--offset", type=float, help="Air-start bias in feet (0 with --wb-route, +790 elsewhere)")
     parser.add_argument("--lead", type=float, default=55., help="Seconds of climb before target altitude")
     parser.add_argument("--bug-offset", type=float, default=0., help="FLC target correction, kt")
     parser.add_argument("--throttle", type=float, help="Fixed lever for diagnostics")

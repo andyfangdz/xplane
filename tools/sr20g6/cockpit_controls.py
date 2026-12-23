@@ -2,6 +2,13 @@
 import math
 import re
 
+if __package__:
+    from . import climate, convenience_lights, grips
+else:
+    import climate
+    import convenience_lights
+    import grips
+
 
 def _once(text, old, new):
     if text.count(old) != 1:
@@ -9,7 +16,51 @@ def _once(text, old, new):
     return text.replace(old, new)
 
 
+def preflight_lamps(lua):
+    """Drive controller and keypad lamp checks without changing modes."""
+    keys = ("ap", "fd", "lvl", "ap_apr", "ap_nav", "ap_hdg", "ap_flc", "ap_vnv", "ap_vs", "ap_alt")
+    anchor = "\tsr22_annun_air_con = "
+    for key in keys:
+        if lua.count("\tsr22_annun_"+key+" = ") != 1:
+            raise ValueError("Unexpected mode controller lamp "+key)
+    # Use the existing dimmer for the two-second 11934-S57 lamp test.
+    # The values above this hook already describe the normal modes.
+    test = """    if sr20_elec_ready == 1 and IN_REPLAY ~= 1 then
+        -- The blue button indicates coupled LVL. A retained pitch LVL
+        -- still uses the zero-rate VS channel after a lateral selection.
+        sr22_annun_lvl = 0
+        if sr20_level == 1 and simDR_autopilot == 1 then
+            sr22_annun_lvl = simDR_indicator_light_level
+        end
+        if sr20_level_pitch == 1 and simDR_autopilot == 1 then
+            sr22_annun_ap_vs = 0
+        end
+    end
+    if sr20_elec_ready == 1 and IN_REPLAY ~= 1 and
+       (sr20_keypads == 0 or sr20_pft == 3 or sr20_ann_test == 1) then
+        local level = sr20_keypads == 1 and simDR_indicator_light_level or 0
+""" + "".join(f"        sr22_annun_{key} = level\n" for key in keys) + """    end
+    -- ANN TEST additionally lights the GCU. The AFCS power-on
+    -- check alone never changes the four keypad selections.
+    if sr20_elec_ready == 1 and IN_REPLAY ~= 1 and
+       (sr20_keypads == 0 or sr20_ann_test == 1) then
+        local level = sr20_keypads == 1 and simDR_indicator_light_level or 0
+        sr22_annun_xpdr = level
+        sr22_annun_com = level
+        sr22_annun_nav = level
+        sr22_annun_crs = level
+    end
+"""
+    return """sr20_keypads = find_dataref("sr20g6/field/keypads_powered")
+sr20_pft = find_dataref("sr20g6/field/afcs_pft_state")
+sr20_level = find_dataref("sr20g6/field/afcs_level")
+sr20_level_pitch = find_dataref("sr20g6/field/afcs_level_pitch")
+sr20_ann_test = find_dataref("sr20g6/field/ann_test")
+""" + _once(lua, anchor, test+anchor)
+
+
 def systems(lua):
+    lua = preflight_lamps(lua)
     lua = _once(lua, 'autopilot/fms_vnav"', 'autopilot/vnav_status"')
     lua = _once(lua, 'simDR_ap_vnv * simDR_indicator_light_level',
                 '(simDR_ap_vnv > 0 and 1 or 0) * simDR_indicator_light_level')
@@ -78,9 +129,11 @@ end
     lua = lua[:start] + ''.join(
         f"function handleFuelSel{name}(phase, duration) select_tank(phase, {i}) end\n"
         for i, name in enumerate(("LeftOff", "LeftSel", "RightSel", "RightOff"))) + lua[end:]
-    lua = _once(lua, "function flight_start()", "function flight_start()\n    lock_selector()")
+    lua = _once(lua, "function flight_start()", grips.WATCH_SWITCHES
+                + "\nfunction flight_start()\n    clear_switches()\n    lock_selector()")
     lua = _once(lua, "function after_physics()", "function after_physics()\n    update_controls()")
-    return _once(lua, "function after_replay()\n", "function after_replay()\n    lock_selector()\n")
+    return _once(lua, "function after_replay()\n",
+                 "function after_replay()\n    clear_switches()\n    lock_selector()\n")
 
 
 class _Mesh:
@@ -99,8 +152,10 @@ class _Mesh:
         base = self.nv + len(self.points)
         for point in pts:
             self.points.append("VT\t" + "\t".join(f"{f:.8f}" for f in (*point, *n, *uv)))
+        # The visible face in OBJ8 has clockwise indices when seen from
+        # outside. Keep the vertex normals pointing towards the observer.
         for i in range(2, len(pts)):
-            self.indices.extend((base, base+i-1, base+i))
+            self.indices.extend((base, base+i, base+i-1))
 
     def draw(self, start):
         return f"\tTRIS\t{self.ni+start} {len(self.indices)-start}\n"
@@ -125,8 +180,121 @@ class _Mesh:
         return f"\tATTR_manip_command\thand\t{cmd}\t{title}\n" + self.draw(start)
 
 
+# Millimetres in the two MD302 screens' plane. The space between the
+# screens is 11.2 mm wide. The shaft sits just below the glass, centred
+# on the moulding in the checked interior. +z points towards the pilot.
+_SIN = .256
+_COS = math.sqrt(1 - _SIN**2)
+_PIVOT = (-.28961, 1.38144 - .004 * _COS, -.77222 + .004 * _SIN)
+_DETENT = "sr20g6/field/standby_detent"
+
+
+def _standby_point(x, y, z, *, local=False):
+    p = (x, y * _COS + z * _SIN, z * _COS - y * _SIN)
+    return tuple(v / 1000 + (0 if local else off) for v, off in zip(p, _PIVOT))
+
+
+def _standby_ring(radius, depth, count, *, teeth=0., local=False):
+    def point(i):
+        angle = math.tau * i / count
+        r = radius - teeth * (i % 2)
+        return _standby_point(r * math.cos(angle), r * math.sin(angle), depth, local=local)
+    return [point(i) for i in range(count)]
+
+
+def _standby_target(m):
+    # Allow a small margin for reaching the rim. The disk is just proud
+    # of the front cap, with no contact with the neighbouring manipulators.
+    start = len(m.indices)
+    face = _standby_ring(9., 15., 24)
+    cap = _standby_ring(3.6, 15., 24)
+    for i in range(len(face)):
+        panel = [cap[i-1], face[i-1], face[i], cap[i]]
+        m.face(panel)
+        m.face(panel[::-1])
+    grip = m.draw(start)
+    start = len(m.indices)
+    centre = _standby_point(0., 0., 15.)
+    for i in range(len(cap)):
+        m.face([centre, cap[i-1], cap[i]])
+        m.face([centre, cap[i], cap[i-1]])
+    return ("\tATTR_draw_disable\n"
+            "\tATTR_manip_command_knob\trotate_medium\tsr20g6/field/standby_right\t"
+            "sr20g6/field/standby_left\tStandby BARO / select\n"
+            + grip + "\tATTR_manip_command\thand\tsr20g6/field/standby_push\tMD302 (hold for options)\n"
+            + m.draw(start) + "\tATTR_manip_none\n\tATTR_draw_enable\n")
+
+
+SCREEN_BASE = "cockpit_3d/-PANELS-/PANEL.png"
+
+
+def _standby_glass(m):
+    """Bind the two existing panes to one independently powered SDK device.
+
+    Preserve the original texture mapping as the fallback when no custom
+    device is available. Clone only the checked panes' positions and normals.
+    """
+    # ATTR_cockpit_device replaces only the emissive texture. The donor
+    # click mesh draws just these panes and has no base texture. Without a
+    # black diffuse layer the unpowered glass reflects daylight as grey.
+    m.obj = _once(m.obj, "\nGLOBAL_cockpit_lit\n",
+                  f"\nTEXTURE\t{SCREEN_BASE}\nGLOBAL_cockpit_lit\n")
+    old = "\tATTR_cockpit\t1000\n\tTRIS\t5412 6\n\tTRIS\t5418 6\n"
+    ref = "sr20g6/field/standby_device"
+    start = len(m.indices)
+    rows = [line.split() for line in m.obj.splitlines() if line.startswith("VT")]
+    for side, uv in enumerate((0., .5)):
+        base = m.nv + len(m.points)
+        for i, (u, v) in enumerate(((.5, 0), (0, 0), (0, 1), (.5, 1))):
+            vertex = rows[3527 + 4 * side + i]
+            if len(vertex) != 9 or not (-.347 < float(vertex[1]) < -.232
+                                        and 1.381 < float(vertex[2]) < 1.421):
+                raise ValueError("Unexpected standby screen mesh")
+            m.points.append("\t".join(vertex[:7]) + f"\t{uv+u:.6f}\t{v:.6f}")
+        m.indices.extend(base + i for i in (0, 1, 2, 3, 0, 2))
+    # No native bus index. Real feeds and the internal battery are handled
+    # by the module. An unavailable plugin leaves the native panel intact.
+    m.obj = _once(m.obj, old,
+                  f"\tANIM_begin\n\tANIM_hide\t0.5 1.5 {ref}\n" + old
+                  + "\tATTR_no_cockpit\n\tANIM_end\n"
+                  + f"\tANIM_begin\n\tANIM_show\t0.5 1.5 {ref}\n"
+                  + "\tATTR_cockpit_device\tSR20_MD302 0 -1 1\n"
+                  + m.draw(start) + "\tATTR_no_cockpit\n\tANIM_end\n")
+
+
+def _standby_knob(m):
+    """A recessed cap, fluted grip, chamfer and shaft. Depth and finish estimated."""
+    start = len(m.indices)
+    shaft, black, grip, edge = ((x / 4096, 1 - y / 4096) for x, y in
+                                ((1100, 2600), (1120, 2610), (1130, 2620), (1150, 2630)))
+    # Local geometry lets OBJ8 rotate just the grip about its own shaft.
+    prev = _standby_ring(3.7, -.5, 48, local=True)
+    for radius, depth, teeth, uv in ((3.7, 2., 0., shaft), (5.95, 2.4, 0., black),
+                                    (6.35, 3., .35, edge), (6.35, 13.2, .35, grip),
+                                    (5.7, 14., 0., edge), (4.7, 14., 0., black),
+                                    (4.35, 13.8, 0., shaft)):
+        ring = _standby_ring(radius, depth, 48, teeth=teeth, local=True)
+        for i in range(len(ring)):
+            m.face([prev[i-1], prev[i], ring[i], ring[i-1]], uv)
+        prev = ring
+    m.face(prev, grip)
+    # Off-centre dimple makes rotation visible without a fixed-setting scale.
+    m.face([_standby_point(.6 * math.cos(a), 3. + .6 * math.sin(a), 13.85, local=True)
+            for a in (math.tau * i / 12 for i in range(12))], shaft)
+    centre = " ".join(f"{x:.8f}" for x in _PIVOT)
+    # MD302 pilot's guide, p.1: 16 detents/rev. A positive setting change
+    # is clockwise when viewed from the cockpit. BARO sync must not rotate
+    # the grip, while selecting an option must.
+    return ("\tANIM_begin\n"
+            f"\tANIM_trans\t{centre} {centre} 0 1 none\n"
+            f"\tANIM_rotate_begin\t0 {_SIN:.8f} {_COS:.8f} {_DETENT}\n"
+            + "".join(f"\tANIM_rotate_key\t{i * 4} {-90 * i}\n" for i in range(5))
+            + "\tANIM_keyframe_loop\t16\n\tANIM_rotate_end\n"
+            + m.draw(start) + "\tANIM_end\n")
+
+
 def clicks(obj, panel=None):
-    m = _Mesh(obj)
+    m = _Mesh(grips.low_hulls(obj))
     m.add("TRIS\t1290 96\n", m.target("sr20g6/field/fuel_release", "Lift OFF release",
           [(-27,10,-15), (-14,10,-28), (-1,10,-15), (-14,10,-2)]))
     m.add("TRIS\t870 300\n", m.target("sim/autopilot/take_off_go_around", "TO/GA",
@@ -134,23 +302,8 @@ def clicks(obj, panel=None):
     # The pitch and roll transforms are inherited from each side yoke.
     # Keep the original axis drag manipulator on both grips.
     drag = next(s for s in obj.splitlines() if "sim/cockpit2/controls/yoke_roll_ratio" in s)
-    for tris, x, z, red in ((4788, 2, 244, -2), (4914, 9, 240, 7)):
-        # The donor's invisible drag hull stands above the red cap. Extend
-        # its AP target aft along the grip so the default pilot sightline
-        # reaches the button before the hull, even at full roll.
-        block = m.target("sim/autopilot/ap_disc_trim_interrupt", "AP DISC / trim interrupt",
-                         [(red-18,157,z-43), (red+18,157,z-43),
-                          (red+18,149,z-2), (red-18,149,z-2)])
-        # Correct the larger parallax across the cabin at the right grip.
-        tx, ty, tz = (-4, 143, 256.5) if tris == 4788 else (x, 136, z+16)
-        for name, desc, dx, dy in (
-                ("pitch_trim_down_elec", "Trim nose down", 0, 1),
-                ("pitch_trim_up_elec", "Trim nose up", 0, -1),
-                ("aileron_trim_left", "Trim left", -1, 0),
-                ("aileron_trim_right", "Trim right", 1, 0)):
-            wedge = [(0, 0), (dx-dy, dy+dx), (dx+dy, dy-dx)]
-            block += m.target("sim/flight_controls/"+name, desc,
-                              [(tx+15*u, ty+14*v, tz-7*v) for u, v in wedge])
+    for tris in (4788, 4914):
+        block = grips.switches(m, pilot=tris == 4914)
         m.add(f"TRIS\t{tris} 126\n", block + drag + "\n")
     m.add("TRIS\t3780 138\n\tANIM_end\n",
           m.target("sim/ice/alternate_static_port", "Alternate static source",
@@ -161,6 +314,10 @@ def clicks(obj, panel=None):
           m.target("sim/flight_controls/door_toggle_3", "Baggage door",
                    [(93,-22,520), (93,40,520), (105,40,585), (105,-22,585)]) +
           "\tATTR_manip_none\n")
+    climate.targets(m)
+    _standby_glass(m)
+    m.obj = m.obj.rstrip("\n") + "\n" + _standby_target(m)
+    m.obj += convenience_lights.targets(m)
     if panel is not None:
         # One invisible target per breaker cap (breaker_panel.py).
         m.obj = m.obj.rstrip("\n") + "\n" + panel.targets(m)
@@ -168,6 +325,7 @@ def clicks(obj, panel=None):
 
 
 def console(obj):
+    obj = grips.animate_switches(obj)
     # Only the release cap moves, under the existing selector transform.
     return _once(obj, "TRIS\t303123 3840\n",
                  "TRIS\t303123 1206\n\tANIM_begin\n"
@@ -196,5 +354,8 @@ def static_knob(obj):
     m.face(prev, light)
     m.add("TRIS\t415986 3930\n\tANIM_end\n",
           "\tANIM_begin\n\tANIM_trans\t0 0 0 0 0.00408 0.01128 0 1 "
-          "sim/cockpit2/switches/alternate_static_air_ratio\n" + m.draw(0) + "\tANIM_end\n")
+          "sim/cockpit2/switches/alternate_static_air_ratio\n" + m.draw(0) + "\tANIM_end\n"
+          + _standby_knob(m))
+    convenience_lights.install(m)
+    grips.index_marks(m)
     return m.finish()

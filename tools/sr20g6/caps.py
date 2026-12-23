@@ -268,7 +268,37 @@ local function pull(phase, elapsed)
         if caps_deployed == 0 then caps_handle = 0 end
     end
 end
+-- Reconcile once, before publishing the selector on the first
+-- physics frame. A same-aircraft reload can report an engines-on
+-- preference while restoring the cold airframe. Never write the
+-- preference or apply this correction during normal pilot operation.
+sr20_running = find_dataref("sim/flightmodel/engine/ENGN_running[0]")
+sr20_gs = find_dataref("sim/flightmodel/position/groundspeed")
+sr20_bat1 = find_dataref("sim/cockpit2/electrical/battery_on[0]")
+sr20_bat2 = find_dataref("sim/cockpit2/electrical/battery_on[1]")
+sr20_gen1 = find_dataref("sim/cockpit2/electrical/generator_on[0]")
+sr20_gen2 = find_dataref("sim/cockpit2/electrical/generator_on[1]")
+sr20_key = find_dataref("sim/cockpit2/engine/actuators/ignition_key[0]")
+sr20_starter = find_dataref("sim/cockpit2/engine/actuators/starter_hit[0]")
+sr20_throttle = find_dataref("sim/cockpit2/engine/actuators/throttle_ratio_all")
+sr20_mixture = find_dataref("sim/cockpit2/engine/actuators/mixture_ratio_all")
+local check_start = false
+local function reconcile_start()
+    if not check_start then return end
+    check_start = false
+    if available() and caps_ground == 1 and caps_height < 3 and math.abs(sr20_gs) < 0.1
+        and sr20_running == 0 and simDR_auto_start == 0 and sr20_starter == 0
+        and sr20_key == 0 and simDR_fuel_pump == 0
+        and sr20_bat1 == 0 and sr20_bat2 == 0 and sr20_gen1 == 0 and sr20_gen2 == 0
+        and math.abs(sr20_throttle) < 0.01 and math.abs(sr20_mixture) < 0.01
+        and sr22_fuel_selector == 1 and simD_avionics == 1
+        and caps_pin == 0 and caps_open == 0 and not pulling then
+        sr22_set_systems_CD()
+        caps_pin = 1
+    end
+end
 local function caps_start()
+    check_start = simDR_startup_running == 1
     release_opening()
     caps_elapsed=0
     pulling = false
@@ -279,6 +309,7 @@ function aircraft_unload()
     release_opening()
 end
 local function caps_sync()
+    reconcile_start()
     if last_area and caps_paused==0 and caps_replay==0 and IN_REPLAY~=1 then
         if caps_switch==1 then
             caps_elapsed=caps_elapsed+math.max(0,math.min(SIM_PERIOD,0.25))
@@ -300,11 +331,11 @@ replace_command("sim/flight_controls/deploy_parachute",pull)
 def systems(lua):
     if BASE in lua or "boost_pump_prime" in lua:
         raise ValueError("Apply CAPS once after avionics conversion")
-    start, update = "function flight_start()", "function after_physics()"
-    if lua.count(start) != 1 or lua.count(update) != 1:
+    start, update, replay = "function flight_start()", "function after_physics()", "function after_replay()"
+    if any(lua.count(hook) != 1 for hook in (start, update, replay)):
         raise ValueError("Expected stock XLua flight hooks")
     return lua.replace(start,SYSTEM+"\n"+start+"\n    caps_start()").replace(
-        update,update+"\n    caps_sync()")
+        update,update+"\n    caps_sync()").replace(replay, replay+"\n    check_start = false")
 
 
 def convert(package: Path):

@@ -1,2 +1,2 @@
-"""The plugin version these tools expect: `VERSION` in plugins/sr20g6-field/src/flight.rs, 127 for 1.27."""
-VERSION = 127
+"""Match VERSION in plugins/sr20g6-field/src/flight.rs for the 1.39 systems trial."""
+VERSION = 139

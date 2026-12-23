@@ -1,11 +1,12 @@
 """Physical configuration of the Perspective+ IO-390 SR20. See airframe.md."""
 
-from math import cos, radians, sin
+from math import cos, radians, sin, sqrt
 from pathlib import Path
 
 
 ORIGIN_FS = 139.5  # inches aft of the POH datum at the model origin
 EMPTY_LB = 2184
+MAX_LB = 3150
 EMPTY_FS = 141.68
 FUEL_LB = 56 * 6
 RATED_HP = 215
@@ -25,6 +26,74 @@ MAIN_AXLE_Z_FT = NOSE_AXLE_Z_FT + WHEELBASE_FT
 MAIN_MOUNT_X_FT = TRACK_FT / 2 - 3.200000048 * sin(radians(37))
 
 
+# Retain the load split of the 3,600 lb donor
+# at equal fractions of maximum gross weight. Use fixed reference values
+# so a second conversion never scales the forces a second time.
+STRUT_LOAD_RATIO = MAX_LB / 3600.
+# A through D move the breakpoint along the same loaded line. E through G
+# approximate each composite leaf leg with one rate to the same reference
+# load and deflection. Only the effective damping changes across E/F/G.
+MAIN_TRAVEL_FT = .26
+MAIN_MAX_LBF = 1274.582885742 * STRUT_LOAD_RATIO
+MAIN_KNEE_FT = .18
+MAIN_KNEE_LBF = 644.264343262 * STRUT_LOAD_RATIO
+MAIN_DAMPING = 290.
+TRIAL_H_DAMPING = 275.
+MAIN_LOADED_RATE = (MAIN_MAX_LBF - MAIN_KNEE_LBF) / (MAIN_TRAVEL_FT - MAIN_KNEE_FT)
+MAIN_INITIAL_RATE = MAIN_KNEE_LBF / MAIN_KNEE_FT
+LINEAR_RATE = MAIN_MAX_LBF / MAIN_TRAVEL_FT
+LINEAR_CRITICAL = 2. * sqrt(LINEAR_RATE * MAIN_MAX_LBF / 32.174)
+
+
+def matched_knee(damping, reference_damping):
+    """Keep the reference extension threshold c/k and the loaded spring line."""
+    initial_rate = MAIN_INITIAL_RATE * (damping / reference_damping)
+    # Calculate the force in main_struts from the serialized knee.
+    return round((MAIN_LOADED_RATE * MAIN_TRAVEL_FT - MAIN_MAX_LBF)
+                 / (MAIN_LOADED_RATE - initial_rate), 9)
+
+
+def initial_damping(knee, ratio):
+    """Size one main damper at the initial slope and reference mass in slugs."""
+    force = MAIN_MAX_LBF - MAIN_LOADED_RATE * (MAIN_TRAVEL_FT - knee)
+    return round(ratio * 2. * sqrt((force / knee) * MAIN_MAX_LBF / 32.174))
+
+
+J_DAMPING = initial_damping(MAIN_KNEE_FT, 1. / sqrt(2.))
+K_DAMPING = round(LINEAR_CRITICAL)
+DEFAULT_GEAR_TRIAL = "K"
+GEAR_TRIALS = {
+    "A": (MAIN_KNEE_FT, MAIN_DAMPING),
+    "B": (.13, MAIN_DAMPING), "C": (.13, initial_damping(.13, 1. / sqrt(2.))),
+    "D": (.14, MAIN_DAMPING),
+    "E": (.13, MAIN_DAMPING), "F": (.13, round(LINEAR_CRITICAL / sqrt(2.))),
+    "G": (.13, round(LINEAR_CRITICAL * .25)),
+    # H keeps the A spring at every load. A smaller viscous term leaves
+    # support during droop instead of clipping the reaction early.
+    "H": (MAIN_KNEE_FT, TRIAL_H_DAMPING),
+    "I": (matched_knee(MAIN_DAMPING, TRIAL_H_DAMPING), MAIN_DAMPING),
+    # J: use the same damping ratio as C with the reference spring.
+    "J": (MAIN_KNEE_FT, J_DAMPING),
+    # K uses the rate from zero to full reference travel to size the
+    # damper, retaining both original spring segments.
+    "K": (MAIN_KNEE_FT, K_DAMPING),
+    # Reduce both contributions to the initial compression load. Keeping
+    # c/k unchanged preserves the zero crossing on the same extension.
+    "L": (matched_knee(J_DAMPING, K_DAMPING), J_DAMPING),
+    # Midway between B and D with critical damping on the first segment.
+    "M": (.135, initial_damping(.135, 1.)),
+}
+
+
+def main_struts(trial):
+    knee, damping = GEAR_TRIALS[trial]
+    rate = LINEAR_RATE if trial in ("E", "F", "G") else MAIN_LOADED_RATE
+    force = MAIN_MAX_LBF - rate * (MAIN_TRAVEL_FT - knee)
+    values = dict(damp=damping, strut_preload_def=knee, strut_preload_frc=force,
+                  strut_max_wgt_def=MAIN_TRAVEL_FT, strut_max_wgt_frc=MAIN_MAX_LBF)
+    return {f"_gear/{leg}/_{field}": value for leg in (1, 2) for field, value in values.items()}
+
+
 # POH 5-31..32 ISA at 2,000 ft/90% as the best-power BSFC proxy.
 BEST_POWER_SFC = 15.8 * 6 / (0.90 * RATED_HP)
 # At published mass flow, measured shaft power was 60.24/63.08% and
@@ -40,6 +109,17 @@ def control_geometry():
         for wing, side in ((i, -1), (i + 1, 1)):
             geometry[f"_wing/{wing}/_part_x"] = side * distance * cos(angle)
             geometry[f"_wing/{wing}/_part_y"] = -1.29 + distance * sin(angle)
+
+    # Replace the flat inboard incidence plateau with a symmetric taper.
+    # Six inner strips and the first middle strip had the same incidence.
+    # Keep their area-weighted mean at 2 degrees. See stalls.md.
+    areas = [10.7/6 * (5. - 1.4*(i+.5)/6) for i in range(6)]
+    areas.append(5.6/6 * (3.7 - .8/12))
+    center = sum(i*a for i, a in enumerate(areas)) / sum(areas)
+    for i in range(7):
+        angle_deg = 2. + .2*(center - i)
+        for wing in ((2, 3) if i < 6 else (4, 5)):
+            geometry[f"_wing/{wing}/_incidence/{i % 6}"] = angle_deg
 
     # Five of six stations per panel gives spans 8.92 and 4.67 ft.
     # The extra flap segment on the outboard panel would add 0.93 ft.
@@ -61,7 +141,7 @@ SETTINGS = {
     # Measured 6,000 ft/2,600 lb drag sweep. See validation.md.
     "_body/0/_part_cd": 0.103,
     "acf/_m_empty": EMPTY_LB,
-    "acf/_m_max": 3150,
+    "acf/_m_max": MAX_LB,
     "acf/_m_fuel_max_tot": FUEL_LB,
     "acf/_cgZ": arm_ft(EMPTY_FS),
     "acf/_cgZ_fwd": arm_ft(137.8),
@@ -114,10 +194,22 @@ SETTINGS = {
     # Use the measured 4,000 ft WOT pressure ratio (25.2 / 26.078).
     # Preserve the separate placarded MP gauge limits.
     "acf/_max_MP_limit": 28.92,
-    # Preserve the donor's working governor range for the native fallback.
+    # The native lever sweeps 2500 to 2700 linearly. Select full
+    # throttle at the Field linkage's 7/8 travel even with both
+    # overrides released. Identical idle and open values jammed
+    # the native throttle in an earlier trial.
+    "acf/_auto_omega_idle": 2500,
+    "acf/_auto_omega_open": 2675,
     "acf/_RSC_idlespeed_ENGN": 725,
-    "acf/_idle_rat/0": 1.326,
-    "acf/_idle_rat/1": 1.326,
+    # Same mechanical stop for both schedules. Recheck the lightest
+    # checklist load as well as the hot, lights-on idle (airframe.md).
+    "acf/_idle_rat/0": 1.316,
+    "acf/_idle_rat/1": 1.316,
+    # Engine shaft load and the electrical network use the same 28 V
+    # estimates for each switched pair. Breaker ratings are not currents.
+    "acf/_esys_amperage/rel_lites_land": 4.0,
+    "acf/_esys_amperage/rel_lites_nav": 1.0,
+    "acf/_esys_amperage/rel_lites_strobe": 2.0,
     "acf/_SFC_alt_lo_PRP": 2000,
     "acf/_SFC_alt_hi_PRP": 12000,
     "acf/_SFC_half_lo_PRP": LEAN_BSFC * 9 * 6 / (0.50 * RATED_HP),
@@ -143,20 +235,22 @@ SETTINGS = {
     "_gear/2/_gear_x": MAIN_MOUNT_X_FT,
     "_gear/1/_gear_z": MAIN_AXLE_Z_FT,
     "_gear/2/_gear_z": MAIN_AXLE_Z_FT,
+    "_gear/0/_strut_preload_frc": 511.471282959 * STRUT_LOAD_RATIO,
+    "_gear/0/_strut_max_wgt_frc": 1050.834228516 * STRUT_LOAD_RATIO,
+    **main_struts(DEFAULT_GEAR_TRIAL),
     "_gear/0/_tire_psi": 32.5,
     "_gear/1/_tire_psi": 62.5,
     "_gear/2/_tire_psi": 62.5,
-    # Paved, dry rolling coefficient (textbook 0.02 to 0.05 for hard
-    # surfaces; 0.03 is also the stock trainer's value). The earlier 0.074
-    # stood in for excess static thrust, now removed by the plugin's
-    # propeller installation loss (sr20g6_core::installation).
-    "acf/_roll_co": 0.03,
+    # Paved dry roll, fitted with the 1.33 flap drag coefficients. The
+    # propeller installation loss and the strut geometry stay independent.
+    "acf/_roll_co": 0.052,
     # Static brake coefficient: holds the full-power run-up on a cold day.
     # The plugin lowers it while rolling (sr20g6_core::braking::Authority).
     "acf/_brake_co": 0.55,
-    # Electric pitch trim, stop to stop: AMM 22-10 GFC 700 troubleshooting
-    # gives 20 +/- 3 s each way (donor SR22: 10 s).
-    "acf/_elev_trim_time": 20.0,
+    # AMM 22-10 specifies 20 +/- 3 s between pitch trim stops. The
+    # simulator takes this many seconds per unit, from 0 to 1. The
+    # rocker moves through two units from -1 to +1 (rigging_card.py).
+    "acf/_elev_trim_time": 10.0,
     "acf/_max_CHT": 465,
     "acf/_max_oilT": 235,
     "acf/_nom_oilP": 75,
@@ -165,13 +259,14 @@ SETTINGS = {
 }
 
 
-def convert(package: Path) -> None:
+def convert(package: Path, gear_trial=DEFAULT_GEAR_TRIAL) -> None:
     """Change only the named physical fields on an isolated SR20_G6.acf."""
     path = package / "SR20_G6.acf"
     if path.is_symlink() or path.stat().st_nlink > 1:
         raise ValueError("The aircraft file must be an independent copy")
     lines = path.read_bytes().splitlines(keepends=True)
-    remaining = {key.encode("ascii"): value for key, value in SETTINGS.items()}
+    settings = SETTINGS | main_struts(gear_trial)
+    remaining = {key.encode("ascii"): value for key, value in settings.items()}
     seen = set()
     for i, line in enumerate(lines):
         if not line.startswith(b"P "):

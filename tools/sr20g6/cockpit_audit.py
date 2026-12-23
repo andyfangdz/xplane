@@ -13,9 +13,8 @@ object metres, unanimated), then checks two things:
 2. every control the POH normal and abnormal checklists ask the pilot to
    operate has a manipulator that reaches it.
 
-It exits 1 when a checklist control has no honoured manipulator. Controls
-the aircraft does not have, or that are reached another way, are listed in
-EXEMPT with the reason. See avionics.md for the table this prints.
+It exits 1 when a checklist control has no honoured manipulator or a target
+is unrecognised. See avionics.md for the table this prints.
 """
 
 from __future__ import annotations
@@ -29,6 +28,19 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 PLUGIN = ROOT / "plugins/sr20g6-field/src"
 ELEC = ROOT / "crates/sr20g6-core/src/elec/mod.rs"
+
+# Require these on builds with the cabin panel conversion. Historical builds
+# can still be checked with the checklist that applied when they were staged.
+VENTS = [
+    ("Panel air", "7-63", ("sr20g6/field/vent_panel",)),
+    ("Panel and feet", "7-63", ("sr20g6/field/vent_feet",)),
+    ("Panel, feet and windshield", "7-63", ("sr20g6/field/vent_split",)),
+    ("Windshield", "7-64", ("sr20g6/field/vent_defrost",)),
+    ("Recirculate", "7-64", ("sr20g6/field/vent_recirc",)),
+    ("Air conditioning", "7-64", ("laminar/sr22/button/air_con_toggle",)),
+    ("Temperature", "7-64", ("laminar/sr22/temp_control",)),
+    ("Fan selector", "7-63", ("laminar/sr22/fan_speed_right",)),
+]
 
 # Section 4 normal procedures and sections 3 and 3A, POH 11934-005. Each
 # control is satisfied by any one of the listed targets.
@@ -69,16 +81,10 @@ CHECKLIST: list[tuple[str, str, tuple[str, ...]]] = [
     ("Cabin fan / air conditioning", "3 smoke and fume elimination", ("laminar/sr22/fan_speed_right",
                                                                       "laminar/sr22/button/air_con_toggle")),
     ("Audio panel COM select", "3A communications failure", ("sim/audio_panel/transmit_audio_com1",)),
-    ("Standby altimeter setting", "4 Before Takeoff; 7-20", ("sim/instruments/barometer_stby_up",)),
+    ("Standby altimeter setting", "4 Before Takeoff; 7-21", ("sr20g6/field/standby_right",)),
+    ("Standby control push", "7-21; MD302 guide", ("sr20g6/field/standby_push",)),
     ("Circuit breakers", "3 and 3A, many", ("sr20g6/field/cb_",)),
 ]
-
-# Controls without a 3-D manipulator, and why that is acceptable for now.
-EXEMPT = {
-    "Standby altimeter setting": "the MD302 knob is part of a 2-D panel instrument; set it in the "
-                                 "Systems window (STANDBY BARO) or with sim/instruments/barometer_stby_*",
-
-}
 
 TARGET = re.compile(r"^(?:sim|laminar|sr20g6|xpdr)/\S+$")
 
@@ -203,16 +209,24 @@ def audit(aircraft: Path, xplane: Path | None) -> dict:
     for m in manips:
         m["unknown"] = check(m, commands, datarefs) if xplane else []
     rows = []
-    for control, ref, wanted in CHECKLIST:
+    manifest = aircraft/"field-build.json"
+    equipped = ((manifest.is_file() and "climate.py" in json.loads(manifest.read_bytes())["source"])
+                or any(t.startswith("sr20g6/field/vent_") for m in manips for t in m["targets"]))
+    for control, ref, wanted in [*CHECKLIST, *(VENTS if equipped else [])]:
         hits = [m for m in manips
                 if any(re.sub(r"\[\d+\]$", "", t) == w or (w.endswith("_") and t.startswith(w))
-                       for t in m["targets"] for w in wanted) and not m["unknown"]]
+                       for t in m["targets"] for w in wanted) and not m["unknown"] and m["triangles"]]
+        if control == "Standby altimeter setting":
+            hits = [m for m in hits if m["kind"] == "command_knob" and m["targets"] ==
+                    ["sr20g6/field/standby_right", "sr20g6/field/standby_left"]]
+        if control == "Fan selector":
+            hits = [m for m in hits if m["kind"] == "command_knob" and m["targets"] ==
+                    ["laminar/sr22/fan_speed_right", "laminar/sr22/fan_speed_left"]]
         rows.append(dict(control=control, poh=ref, manipulators=len(hits),
                          kind=hits[0]["kind"] if hits else "",
                          target=next((t for t in hits[0]["targets"]), "") if hits else "",
-                         center=hits[0]["center"] if hits else None,
-                         exempt=EXEMPT.get(control, "") if not hits else ""))
-    gaps = [r["control"] for r in rows if not r["manipulators"] and not r["exempt"]]
+                         center=hits[0]["center"] if hits else None))
+    gaps = [r["control"] for r in rows if not r["manipulators"]]
     broken = [(m["tooltip"], m["unknown"]) for m in manips if m["unknown"]]
     return dict(object=obj.name, manipulators=manips, checklist=rows, gaps=gaps, broken=broken)
 
@@ -221,7 +235,7 @@ def table(result: dict) -> str:
     lines = ["| Control | POH | Manipulator | Target | Centre (m) |", "| --- | --- | --- | --- | --- |"]
     for r in result["checklist"]:
         where = " ".join(f"{v:.3f}" for v in r["center"]) if r["center"] else ""
-        what = f"{r['kind']} ×{r['manipulators']}" if r["manipulators"] else "none: " + r["exempt"]
+        what = f"{r['kind']} ×{r['manipulators']}" if r["manipulators"] else "missing"
         lines.append(f"| {r['control']} | {r['poh']} | {what} | `{r['target']}` | {where} |")
     return "\n".join(lines)
 
@@ -245,7 +259,7 @@ def main(argv=None) -> int:
         print("gaps: " + ", ".join(result["gaps"]))
     if a.json:
         a.json.write_text(json.dumps(result, indent=1), encoding="utf-8", newline="\n")
-    return 1 if result["gaps"] else 0
+    return 1 if result["gaps"] or result["broken"] else 0
 
 
 if __name__ == "__main__":

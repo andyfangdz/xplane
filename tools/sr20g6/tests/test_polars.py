@@ -49,6 +49,36 @@ class PolarTest(unittest.TestCase):
                 data = [sign*v for a,v in values.items() if start <= a <= end]
                 self.assertEqual(data, sorted(data))
 
+    def test_no_lift_cliff_at_first_post_peak_sample(self):
+        lines = polars._patch(fixture(), .075, .8).splitlines()
+        fields = list(map(float, lines[20].split()))
+        lift = {float(row.split()[0]): float(row.split()[1]) for row in lines[22:]}
+        peak = fields[4]
+        self.assertLess(lift[peak] - lift[round(peak+.1, 1)], .005)
+        self.assertEqual(fields[8], 0.)
+        self.assertAlmostEqual(lift[20.], .7*.925, places=5)
+        self.assertAlmostEqual(lift[17.1], fields[7]-fields[10]*.5**fields[9], places=5)
+
+    def test_aileron_inherits_standard_peak_and_cuff_stall_delay(self):
+        src = fixture()
+        base = polars._patch(src, .075, .8).splitlines()
+        outer = polars._patch(src, .075, .8, aileron=True).splitlines()
+        b, a = (list(map(float, lines[20].split())) for lines in (base, outer))
+        self.assertAlmostEqual(a[4] - b[4], 4.)
+        self.assertEqual(a[7], b[7])
+        self.assertEqual(a[8], 0.)
+        self.assertAlmostEqual(a[10], a[7]*.05, places=5)
+        for x, y in zip(base[22:], outer[22:], strict=True):
+            alpha = float(x.split()[0])
+            if alpha <= 8 or alpha >= 30:
+                self.assertEqual(x, y)
+            self.assertEqual(x.split()[2:], y.split()[2:])
+        values = {float(r.split()[0]): float(r.split()[1]) for r in outer[22:]}
+        self.assertEqual(max(values, key=values.get), a[4])
+        self.assertAlmostEqual(values[20.], a[7]-a[10], places=5)
+        post = [v for k, v in values.items() if a[4] <= k <= 30]
+        self.assertEqual(sorted(post, reverse=True), post)
+
     def test_grid_and_bounds(self):
         source = fixture()
         changed = polars._patch(source, .095, .9)
@@ -90,6 +120,12 @@ class PolarTest(unittest.TestCase):
             local_acf.write_bytes(donor)
             hashes = polars.convert(xp, stage, reduction=cut, advance_deg=advance)
             patched = local_acf.read_bytes()
+            for wing in (4, 5):
+                prefix = f"P _wing/{wing}/_afl_file_2 ".encode()
+                local = prefix + polars.AILERON.encode()
+                self.assertEqual(patched.count(local), 1)
+                patched = patched.replace(local, prefix + polars.LOCAL[polars.STANDARD].encode())
+            self.assertEqual((stage/"Airfoils"/polars.AILERON).read_bytes(), data["Airfoils/"+polars.AILERON])
             for src, local in polars.LOCAL.items():
                 self.assertEqual(patched.count(local.encode()), 10 if src == polars.STANDARD else 8)
                 patched = patched.replace(local.encode(), src.encode())

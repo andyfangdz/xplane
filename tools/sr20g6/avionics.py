@@ -7,7 +7,9 @@ import re
 
 from PIL import Image, ImageDraw, ImageFont
 import breaker_panel
+import climate
 import cockpit_controls
+import grips
 
 
 # 11934-005 Reissue A, 2-4/5, 3-8 and 4-3. X-Plane has one bug per speed.
@@ -56,6 +58,29 @@ def _instrument_fields(contents: bytes) -> bytes:
         rows[i] = b"P " + fields[1] + b" " + fields[2].replace(fields[2].strip(), number.encode())
     if remaining:
         raise ValueError(f"Missing ACF instrument fields {list(remaining)}")
+    return b"".join(rows)
+
+
+def _native_afcs(contents: bytes) -> bytes:
+    """SR20 11934-S57 pp. 27–29. Native stall input and coupled GA."""
+    # Keep the pilot's engagement state on TO/GA and provide the discrete
+    # stall input to X-Plane. Only the original donor values qualify.
+    flags = {b"acf/_TOGA_discos_servos": (b"1", b"0"),
+             b"acf/_ESP_stall_discrete": (b"0", b"1")}
+    rows = contents.splitlines(keepends=True)
+    found = set()
+    for i, row in enumerate(rows):
+        cols = row.split()
+        if len(cols) < 2 or cols[0] != b"P" or cols[1] not in flags:
+            continue
+        key = cols[1]
+        before, after = flags[key]
+        if key in found or row.rstrip(b"\r\n") != b"P "+key+b" "+before:
+            raise ValueError(f"Unexpected AFCS configuration {key}")
+        found.add(key)
+        rows[i] = row.replace(b" "+before, b" "+after, 1)
+    if found != set(flags):
+        raise ValueError("Missing AFCS configuration")
     return b"".join(rows)
 
 
@@ -306,7 +331,32 @@ function sr22_G1000_bezel_auto_bright()
                       "if not flap_power then flap_up = 0\n    elseif simDR_flap_ratio < 0.001 then")
     if "elseif simDR_flap_ratio < 0.001" not in lua:
         raise ValueError("Missing flap light logic")
+    # A passive COM 1 path cannot light the unpowered GMA buttons. The
+    # native bus and master are a fallback when the Field model is off.
+    def lamp(m):
+        return m[1] + "sr20_audio_level"
+    lua, count = re.subn(r"(?m)^([ \t]*sr22_audio_\w+\s*=[^\n]*\*\s*)simDR_indicator_light_level",
+                         lamp, lua)
+    if count != 7 or lua.count("local marker_audio = 0") != 1:
+        raise ValueError("Missing audio annunciator logic")
+    lua = lua.replace("local marker_audio = 0", """local marker_audio = 0
+    local audio_power = sr20_main2 > 12 and simD_avionics == 1
+    if sr20_elec_ready == 1 then audio_power = sr20_gma_power == 1 end
+    local sr20_audio_level = audio_power and simDR_indicator_light_level or 0""")
+    edge = "function sr22_edge_lighting()"
+    if lua.count(edge) != 1:
+        raise ValueError("Missing recognition light controller")
+    # Keep the original switch and its individual wingtip emitters.
+    # With Field disabled the native bus and radar altitude logic still works.
+    lua = lua.replace(edge, edge + """
+    if sr20_elec_ready == 1 then
+        simDR_edge_lighting = sr20_halo_level
+        return
+    end""")
     return """sr20_main2 = find_dataref("sim/cockpit2/electrical/bus_volts[1]")
+sr20_elec_ready = find_dataref("sr20g6/field/electrics_ready")
+sr20_halo_level = find_dataref("sr20g6/field/halo_level")
+sr20_gma_power = find_dataref("sr20g6/field/audio_powered")
 sr20_flap_circuit = find_dataref("sim/operation/failures/rel_flap_act")
 """ + cockpit_controls.systems(lua)
 
@@ -319,6 +369,8 @@ _CONSOLE = "objects/SR22_int1.obj"
 _PANEL = "objects/SR22_int2.obj"
 _GARMIN = "objects/garmins.obj"
 _STOCK = {
+    climate.PATH: climate.STOCK,
+    cockpit_controls.SCREEN_BASE: "e8330e09376f327e235ad0d645aff4503c033800e5984ed1be1d9f958fc48fad",
     _GARMIN: "0847d650b9b91cffd35a7407147156b98976c0a2202d46b7c4b9755d806b0daf",
     _TAPE: "8af7a07e0de0d9bcc86a8e32381a4eeb4f1def051bb8719a3749f44118fbf2a8",
     _LUA: "a92cc329d677059f303849986146d4bcf586c073b68f7d62b3b85bb84efaf6f0",
@@ -343,17 +395,22 @@ def convert(package: Path):
     for relative, digest in _STOCK.items():
         if sha256((package / relative).read_bytes()).hexdigest() != digest:
             raise ValueError(f"Unexpected stock panel file {relative}")
-    acf.write_bytes(_electrical(_instrument_fields(acf.read_bytes())))
+    acf.write_bytes(_native_afcs(_electrical(_instrument_fields(acf.read_bytes()))))
     # Measure the donor breaker caps before the console is edited.
     panel = breaker_panel.Panel((package / _CONSOLE).read_text(encoding="latin1"))
     for rel, edit in ((_COCKPIT, lambda s: cockpit_controls.clicks(_pump(_switches(s)), panel)),
                       (_CONSOLE, lambda s: panel.console(cockpit_controls.console(_pump(s)))),
                       (_PANEL, lambda s: cockpit_controls.static_knob(_covers(_switches(s)))),
-                      (_LUA, _systems), (_GARMIN, _displays)):
+                      (_LUA, _systems), (_GARMIN, _displays), (climate.PATH, climate.lights)):
         path = package / rel
-        path.write_text(edit(path.read_text(encoding="latin1")), encoding="latin1", newline="\n")
+        text = edit(path.read_text(encoding="latin1"))
+        if rel in (_COCKPIT, _CONSOLE, _PANEL):
+            text = grips.linkage(text)
+        if rel == _PANEL:
+            text = grips.shafts(text)
+        path.write_text(text, encoding="latin1", newline="\n")
     for rel in _STOCK:
-        if rel.endswith(".png"):
+        if rel.endswith(".png") and rel != cockpit_controls.SCREEN_BASE:
             path = package / rel
             with Image.open(path) as im:
                 if rel == _TAPE:

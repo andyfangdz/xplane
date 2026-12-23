@@ -2,7 +2,7 @@
 
 After airframe.convert(path), package.build can call
     inputs.update(polars.convert(xp, path, reduction=.065, advance_deg=.7))
-before verify() and output hashing. derive() returns the two relative paths
+before verify() and output hashing. derive() returns the three relative paths
 and file contents in memory. convert() writes those files and changes only
 the 18 main-wing foil references. Never write these to X-Plane/Airfoils.
 
@@ -21,13 +21,14 @@ from pathlib import Path
 STANDARD = "NACA 2412 (popular).afl"
 CUFF = "NACA 2412 (popular) cuffed.afl"
 LOCAL = {STANDARD: "SR20G6 2412.afl", CUFF: "SR20G6 2412 cuffed.afl"}
+AILERON = "SR20G6 2412 aileron.afl"
 SOURCES = {
     "Airfoils/" + STANDARD: "8641ff5427da30b64aa7f3e850df142e4ca3b604165aa866755ab44d4da38dc1",
     "Airfoils/" + CUFF: "ada8667cf431e4a013c506df7f20f029b5cf04601d1ce96171239e22f85f40ce",
 }
 
 
-def _patch(source: bytes, reduction: float, advance_deg: float) -> bytes:
+def _patch(source: bytes, reduction: float, advance_deg: float, *, aileron=False) -> bytes:
     if not .03 <= reduction <= .11 or not 0 <= round(advance_deg, 1) <= 1.2:
         raise ValueError("Use a 3 to 11% peak reduction and 0 to 1.2 degrees of stall advance")
     if abs(advance_deg - round(advance_deg, 1)) > 1e-8:
@@ -49,6 +50,16 @@ def _patch(source: bytes, reduction: float, advance_deg: float) -> bytes:
             raise ValueError("Peak or post-stall metadata disagrees with the lift table")
         stall = round(stall-advance_deg, 1)
         peak, jump, fall = (round(v * (1-reduction), 5) for v in (peak, jump, fall))
+        # A finite lift step in the standard section makes the loss from
+        # one newly separated element abrupt. Spread it over the existing
+        # post-peak curve, preserving peak angle, CLmax and lift at 20 deg.
+        # The cuff already has a continuous peak.
+        fall, jump = round(fall + jump, 5), 0.
+        if aileron:
+            # Retain the standard Reynolds-dependent CLmax. Borrow the
+            # cuff's four-degree delay and 5% decline to 20 degrees.
+            stall += 4.
+            fall = round(.05 * peak, 5)
         # Match the original attached slope at the join and flatten at
         # the new maximum. The lowest-Re polar starts bending at 6 deg.
         # Fit through its original 7 deg point to retain all samples below.
@@ -79,6 +90,10 @@ def _patch(source: bytes, reduction: float, advance_deg: float) -> bytes:
                     cl = min(cl, peak-.00001)
             elif a <= 20:
                 cl = peak - jump - fall * ((a-stall)/(20-stall))**fall_power
+            elif aileron:
+                # Smoothly join the unchanged deep-stall data at 30 degrees.
+                u = (a-20)/10
+                cl = peak - fall + (original[30] - (peak-fall)) * u*u*(3-2*u)
             else:
                 # Blend the reduction out between 20 and 30 deg. Zero
                 # endpoint slopes avoid a second peak in the cuff table.
@@ -91,13 +106,15 @@ def _patch(source: bytes, reduction: float, advance_deg: float) -> bytes:
 
 
 def derive(xp: Path, *, reduction=.10, advance_deg=1.) -> dict[str, bytes]:
-    """Generate two named local foils in memory from the simulator library."""
+    """Generate three named local foils from the two pinned library inputs."""
     result = {}
     for relative, expected in SOURCES.items():
         source = (xp / relative).read_bytes()
         if hashlib.sha256(source).hexdigest() != expected:
             raise ValueError(f"Unrecognized Laminar airfoil: {relative}")
         result["Airfoils/" + LOCAL[Path(relative).name]] = _patch(source, reduction, advance_deg)
+        if Path(relative).name == STANDARD:
+            result["Airfoils/" + AILERON] = _patch(source, reduction, advance_deg, aileron=True)
     return result
 
 
@@ -120,7 +137,12 @@ def _references(acf: bytes) -> bytes:
             continue
         if row.rstrip() != prefix + name.encode():
             raise ValueError(f"Unexpected source for {prefix!r}")
-        rows[i] = prefix + LOCAL[name].encode() + row[len(row.rstrip()):]
+        # Panels 4 and 5 carry the ailerons. Keep the root and tip
+        # assignments, changing only the intervening section on each side.
+        local = LOCAL[name]
+        if prefix in (b"P _wing/4/_afl_file_2 ", b"P _wing/5/_afl_file_2 "):
+            local = AILERON
+        rows[i] = prefix + local.encode() + row[len(row.rstrip()):]
     if expected:
         raise ValueError("Missing wing airfoil references")
     return b"".join(rows)

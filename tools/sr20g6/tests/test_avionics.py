@@ -86,6 +86,19 @@ class Instruments(unittest.TestCase):
             with self.assertRaises(ValueError):
                 panel._instrument_fields(malformed)
 
+    def test_automatic_flight_control_options_replace_only_the_two_donor_bits(self):
+        flag = b"P acf/_TOGA_discos_servos 1"
+        stall = b"P acf/_ESP_stall_discrete 0"
+        prefix = b"I\r\n1200 Version\r\nACF\r\nP acf/_disc 12\r\n"
+        tail = b"\r\nP acf/_AP_overspeed_prot 1\r\n"
+        raw = prefix+flag+tail+stall+b"\n"
+        actual = panel._native_afcs(raw)
+        self.assertEqual(actual, prefix+flag[:-1]+b"0"+tail+stall[:-1]+b"1\n")
+        for contents in (actual, prefix+tail, raw+flag, raw+stall, raw.replace(stall, b""),
+                         raw.replace(flag, b""), raw.replace(flag, flag+b"0")):
+            with self.assertRaises(ValueError):
+                panel._native_afcs(contents)
+
     def test_standby(self):
         im = Image.new("RGBA", (86, 1024), (8, 9, 10, 11))
         panel._standby(im)
@@ -140,7 +153,13 @@ class Instruments(unittest.TestCase):
             copyfile(donor, package / "SR20_G6.acf")
             panel.convert(package)
             for rel, digest in panel._STOCK.items():
-                self.assertNotEqual(sha256((package / rel).read_bytes()).hexdigest(), digest)
+                actual = sha256((package / rel).read_bytes()).hexdigest()
+                if rel == panel.cockpit_controls.SCREEN_BASE:
+                    self.assertEqual(actual, digest)
+                    with Image.open(package / rel) as im:
+                        self.assertEqual(im.convert("RGBA").getextrema(), ((0, 0),)*3 + ((255, 255),))
+                else:
+                    self.assertNotEqual(actual, digest)
             for rel in (panel._COCKPIT, panel._PANEL, panel._CONSOLE):
                 obj = (package / rel).read_text(encoding="latin1")
                 self.assertEqual(obj.count("ANIM_begin"), obj.count("ANIM_end"))
@@ -156,6 +175,10 @@ class Instruments(unittest.TestCase):
                     self.assertLessEqual(int(start)+int(length), ni)
                     self.assertEqual(int(length) % 3, 0)
                 if rel == panel._COCKPIT:
+                    self.assertEqual(re.findall(r"^TEXTURE\s+(.+)$", obj, re.M),
+                                     [panel.cockpit_controls.SCREEN_BASE])
+                    self.assertEqual(obj.count("ATTR_cockpit_device\tSR20_MD302 0 -1 1"), 1)
+                    self.assertEqual(obj.count("ATTR_cockpit\t1000"), 1)
                     self._disconnect_hits(obj, indices)
                     for cmd in ("autopilot/ap_disc_trim_interrupt", "flight_controls/pitch_trim_up_elec",
                                 "flight_controls/pitch_trim_down_elec", "flight_controls/aileron_trim_left",

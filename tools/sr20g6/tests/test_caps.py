@@ -105,6 +105,25 @@ class Flight:
 
 class DeploymentTest(unittest.TestCase):
     @patch("time.sleep",lambda seconds:None)
+    def test_separate_field_trial_matches_both_aircraft_and_version(self):
+        path = "Aircraft/SR20 G6 Field Trials/r118b/SR20_G6.acf"
+        for candidate in (path.replace("118", "119"), path.replace("r118", "q118"),
+                          path.replace("r118b", "../r118b"), path.replace("r118b", "r118b-copy")):
+            api = Flight()
+            api.path = candidate
+            with self.assertRaises(ValueError):
+                check.run(api, dict(version=118, trace=[], acf=candidate))
+            self.assertFalse(api.events)
+        api = Flight()
+        with self.assertRaises(RuntimeError):
+            check.run(api, dict(version=118, trace=[], acf=path))
+        self.assertFalse(api.events)
+        api.path = path
+        result = dict(version=118, trace=[], acf=path)
+        check.run(api, result)
+        self.assertEqual(result["status"], "observed")
+
+    @patch("time.sleep",lambda seconds:None)
     def test_disposable_flight(self):
         api = Flight()
         result = dict(version=118,trace=[])

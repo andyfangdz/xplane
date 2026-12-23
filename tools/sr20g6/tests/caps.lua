@@ -29,6 +29,81 @@ local function press(key, seconds)
     handler(1,seconds)
     handler(2,seconds)
 end
+-- On a parked reload X-Plane can report a running-start preference
+-- while restoring a stopped engine and unpowered electrical system.
+do
+    local function step() do_callout("after_physics") end
+    local pref = "sim/operation/prefs/startup_running"
+    local ground = "sim/flightmodel/failures/onground_any"
+    local handle = "laminar/sr22/fuel_selector_pos"
+    local tanks = "sim/cockpit2/fuel/fuel_tank_selector"
+    local master = "sim/cockpit2/switches/avionics_power_on"
+    local pin = "sr20g6/caps/pin_installed"
+    local key = "sim/cockpit2/engine/actuators/"
+    local bus = "sim/cockpit2/electrical/"
+    local function load_parked()
+        raw[pref], raw[ground], raw[master] = 1, 1, 1
+        do_callout("flight_start")
+    end
+    local function running_start()
+        assert(raw[handle] == 1 and raw[tanks] == 1 and raw[master] == 1 and raw[pin] == 0)
+    end
+    load_parked()
+    step()
+    assert(raw[handle] == 0 and raw[tanks] == 0 and raw[master] == 0 and raw[pin] == 1,
+           "Cold parked reload inherited running switches")
+    -- The same pattern of controls must never reset a second time.
+    raw[handle], raw[master], raw[pin] = 1, 1, 0
+    step()
+    running_start()
+    for _,ref in ipairs({
+        "sim/flightmodel/engine/ENGN_running[0]", "sim/flightmodel2/misc/auto_start_in_progress",
+        key.."starter_hit[0]", key.."ignition_key[0]", key.."mixture_ratio_all", key.."throttle_ratio_all",
+        bus.."battery_on[0]", bus.."battery_on[1]", bus.."generator_on[0]", bus.."generator_on[1]",
+        "sim/flightmodel/position/groundspeed", "sim/time/is_in_replay", "sim/time/paused", key.."fuel_pump_on[0]"
+    }) do
+        load_parked()
+        raw[ref] = 1
+        step()
+        running_start()
+        raw[ref] = 0
+        step()
+        running_start()
+    end
+    load_parked()
+    raw[ground] = 0
+    step()
+    running_start()
+    load_parked()
+    raw[handle] = 2
+    step()
+    assert(raw[handle] == 2 and raw[tanks] == 3 and raw[master] == 1 and raw[pin] == 0)
+    load_parked()
+    raw[master] = 0
+    step()
+    assert(raw[handle] == 1 and raw[master] == 0 and raw[pin] == 0)
+    load_parked()
+    raw["sim/flightmodel/position/y_agl"] = 30
+    step()
+    running_start()
+    raw["sim/flightmodel/position/y_agl"] = 0
+    load_parked()
+    setup_callback_var("IN_REPLAY", 1)
+    do_callout("after_replay")
+    setup_callback_var("IN_REPLAY", 0)
+    step()
+    running_start()
+    load_parked()
+    commands["sr20g6/caps/toggle_cover"](0,0)
+    step()
+    running_start()
+    assert(raw["sr20g6/caps/cover_removed"] == 1)
+    raw[pref] = 0
+    do_callout("flight_start")
+    step()
+    assert(raw[handle] == 0 and raw[tanks] == 0 and raw[master] == 0 and raw[pin] == 1)
+end
+
 raw["sim/flightmodel/failures/onground_any"]=1
 do_callout("flight_start")
 assert(get("pin_installed")==1 and get("cover_removed")==0)
@@ -147,4 +222,4 @@ assert(raw[z]==.09)
 raw[chute]=0
 advance(1,10,4)
 assert(raw[area]==308.12222 and raw[y]==.82296 and raw[z]==.09)
-print("Passed CAPS interlocks, area and bridle schedule, external ownership and reset")
+print("Passed parked reload, CAPS interlocks, area and bridle schedule, external ownership and reset")

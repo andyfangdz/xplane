@@ -3,13 +3,16 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import posixpath
 import re
 import shutil
+
+import airframe
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 # The plugin and its models, recorded with the tools in the build manifest.
-CRATES = ("crates/sr20g6-core", "plugins/sr20g6-field")
+CRATES = ("crates/sr20g6-core", "crates/sr20g6-ui", "crates/xplane-g1000", "plugins/sr20g6-field")
 NAME = "SR20 G6 Field Edition"
 ACF = "SR20_G6.acf"
 PLUGIN = Path("plugins/SR20Field/64/win.xpl")
@@ -20,13 +23,49 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def anchor_seats(vr, original):
+    """Keep the donor's seats fixed in its cabin as the empty CG changes.
+
+    Plane Maker stores CG coordinates in ft. VRCONFIG uses metres and
+    defaults to an origin at the aircraft's default CG.
+    """
+    if vr.splitlines()[:3] != ["A", "1100", "VRCONFIG"] or "REF_POINT_ACF" in vr:
+        raise ValueError("Unexpected donor VR reference")
+    if vr.count("BEGIN_TELEPORT_HOTSPOT SITTING") != 4 or vr.count("PRESET_XYZ") != 4:
+        raise ValueError("Expected four seat hotspots")
+    def coordinate(axis):
+        value, = re.findall(rb"^P acf/_cg" + axis + rb" ([-+.0-9]+)\r?$", original, re.MULTILINE)
+        return float(value) * .3048
+
+    lines = vr.splitlines(keepends=True)
+    boxes = [i for i, row in enumerate(lines) if row.lstrip().startswith("AABB ")]
+    if len(boxes) != 4:
+        raise ValueError("Missing seat bounds")
+    for i in boxes:
+        # Two stock boxes have commas after some of the numbers.
+        lines[i] = re.sub(r"(?<=\d),(?=\s)", "", lines[i])
+        lo_x, lo_y, lo_z, hi_x, hi_y, hi_z = map(float, lines[i].split()[1:])
+        if not (lo_x < hi_x and lo_y < hi_y and lo_z < hi_z):
+            raise ValueError("Invalid seat bounds")
+    lines.insert(3, f"REF_POINT_ACF {coordinate(b'Y'):.6f} {coordinate(b'Z'):.6f}\n")
+    return "".join(lines)
+
+
 def installed_guide(doc):
     """Keep the installed manual self-contained when build tools stay in the repository."""
     def source(match):
         name, target = match.groups()
-        location = "tools/" + target[3:] if target.startswith("../") else "tools/sr20g6/" + target
-        return f"{name} (repository file `{location}`)"
-    return re.sub(r"\[([^\]]+)\]\((\.\./flight-test-harness/README\.md|tests/contract\.py|forward_fixture\.py|forces/audit_response\.py)(?:#[^)]*)?\)",
+        if not target or ":" in target or target.startswith("//"):
+            return match.group(0)
+        target = posixpath.normpath(target)
+        if target.startswith("poh/") or ("/" not in target and target.endswith(".md")):
+            return match.group(0)
+        location = posixpath.normpath(posixpath.join("tools/sr20g6", target))
+        return f"{name} (see `{location}` in the repository)"
+
+    # A Markdown label may wrap. Preserve links to manuals and the web,
+    # but convert source references even if the label spans two lines.
+    return re.sub(r"\[([^\[\]\n]+(?:\n[^\[\]\n]+)*)\]\(([^#)\n]*)(?:#[^)\n]*)?\)",
                   source, doc.read_text(encoding="utf8"))
 
 
@@ -105,12 +144,15 @@ def verify(xp, path):
             raise FileNotFoundError(name)
 
 
-def build(xp, path, plugin, baseline=False):
-    import airframe
+def build(xp, path, plugin, baseline=False, gear_trial=airframe.DEFAULT_GEAR_TRIAL):
     import polars
     inputs = duplicate(xp, path)
+    if not baseline:
+        vr = path / "SR20_G6_vrconfig.txt"
+        anchored = anchor_seats(vr.read_text(encoding="utf8"), (path / ACF).read_bytes())
+        vr.write_text(anchored, encoding="utf8", newline="\n")
     identity(path / ACF)
-    airframe.convert(path)
+    airframe.convert(path, gear_trial)
     library = polars.convert(xp, path, reduction=.075, advance_deg=.8)
     if not baseline:
         import avionics
@@ -129,10 +171,10 @@ def build(xp, path, plugin, baseline=False):
     verify(xp, path)
     outputs = {f.relative_to(path).as_posix(): digest(f) for f in path.rglob("*") if f.is_file()}
     code = {p.relative_to(HERE).as_posix(): digest(p) for p in HERE.rglob("*")
-            if p.is_file() and p.suffix in {".py", ".ps1", ".csv", ".xps", ".lua"}}
+            if p.is_file() and p.suffix in {".py", ".ps1", ".csv", ".xps", ".lua", ".rs"}}
     code.update({p.relative_to(ROOT).as_posix(): digest(p) for crate in CRATES for p in (ROOT / crate).rglob("*")
                  if p.is_file() and p.suffix in {".rs", ".toml"}})
-    manifest = dict(baseline=baseline, stock=inputs, library=library, files=outputs, source=code)
+    manifest = dict(baseline=baseline, gear_trial=gear_trial, stock=inputs, library=library, files=outputs, source=code)
     (path / "field-build.json").write_text(json.dumps(manifest, indent=2), encoding="utf8")
     print(f"Verified {len(outputs)} files in {path}\nACF SHA-256 {outputs[ACF]}")
 
@@ -144,5 +186,8 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--plugin", type=Path)
     mode.add_argument("--baseline", action="store_true", help="Physical ACF only for development trials")
+    parser.add_argument("--gear-trial", choices=sorted(airframe.GEAR_TRIALS),
+                        default=airframe.DEFAULT_GEAR_TRIAL,
+                        help="Use a named main-gear configuration (default %(default)s). A reproduces 1.35.")
     args = parser.parse_args()
-    build(args.xp.resolve(), args.stage.resolve(), args.plugin, args.baseline)
+    build(args.xp.resolve(), args.stage.resolve(), args.plugin, args.baseline, args.gear_trial)

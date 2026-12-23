@@ -7,14 +7,14 @@ import json
 from pathlib import Path
 import time
 
-from trial import MOD, PATH, PAUSED, REFS, XPlaneApi, mode_ok, pause
+from trial import MOD, PATH, PAUSED, REFS, XPlaneApi, field_trial, mode_ok, pause
 from release import VERSION
 
 
 READS = {key: REFS[key] for key in (
     "paused", "time", "running", "servos", "heading_status", "vertical_mode", "alt_status",
     "speed_status", "bank", "kias", "fpm", "throttle", "mixture", "prop_override",
-    "throttle_override", "thro_use", "rpm",
+    "throttle_override", "thro_use", "rpm", "map_inhg",
 )}
 READS.update({key: MOD + key for key in (
     "version", "enabled", "aircraft_match", "active", "coupled", "state_ok", "power_loss",
@@ -26,6 +26,13 @@ READS.update({key: "sim/aircraft/overflow/" + key for key in MAP_POINTS})
 ACF = "sim/aircraft/view/acf_relative_path"
 
 
+def field_path(path, version):
+    """Keep the installed default. Accept only an exact matching Field trial as an alternative."""
+    if path != PATH and not field_trial(path, version):
+        raise ValueError("Select the installed Field Edition or a matching uninstrumented trial")
+    return path
+
+
 def verify_aircraft(api, expected=PATH):
     raw = api.get_raw(ACF)
     path = base64.b64decode(raw) if isinstance(raw, str) else bytes(raw)
@@ -33,8 +40,41 @@ def verify_aircraft(api, expected=PATH):
         raise RuntimeError("Wrong aircraft. No changes permitted")
 
 
+def owner(version, paused, enabled):
+    # Audit 20 changed pause in 1.24. A flight already under Field control
+    # now holds its last engine, fuel and airspeed settings through pause.
+    return int(enabled and (version >= 124 or not paused))
+
+
+def valid_scale(s, version):
+    ratio = s["bsfc_ratio"]
+    if .6 <= ratio <= 2:
+        return True
+    # From 1.38K only a healthy engine in the off-governor envelope
+    # can exceed two. Keep the original bound on older and cruise runs.
+    return (version >= 138 and 2 < ratio <= 3 and s.get("running") == 1
+            and s.get("power_loss") == 0 and s["mixture"] > .62
+            and 1800 < s.get("rpm", 0) < 2400 and 7.2 < s.get("map_inhg", 0) < 12)
+
+
+def fuel_matches(first, s, expected):
+    # After 1.24 the first paused reading can already be scaled. Recover
+    # the underlying map once and require its return on disable. Off the
+    # governor the current feedback trim can also command less than 1.
+    base_ratio = first["bsfc_ratio"]
+    ratio = s["bsfc_ratio"]
+    if first["version"] >= 124:
+        if not (valid_scale(first, first["version"]) and valid_scale(s, first["version"])):
+            return False
+    elif base_ratio != 1 or not 1 <= ratio <= 1.4 or (expected and s["mixture"] > .62 and ratio <= 1):
+        return False
+    return ((expected or ratio == 1) and
+            all(0 < first[k] < 1.e-6 and 0 < s[k] < 1.e-6
+                and abs(s[k] - first[k] * ratio / base_ratio) < 1.e-11 for k in MAP_POINTS))
+
+
 def check(api, result, phase, paused, enabled):
-    expected = int(enabled and not paused)
+    expected = owner(result["version"], paused, enabled)
     deadline = time.monotonic() + 4
     readings = result["trace"][phase] = []
     while True:
@@ -55,10 +95,7 @@ def check(api, result, phase, paused, enabled):
         matches = (s["paused"] == paused and s["enabled"] == enabled
                    and all(s[k] == expected for k in ("prop_override", "throttle_override", "active", "coupled",
                                                       "ias_override", "ias_active")))
-        fuel_ratio = s["bsfc_ratio"] if expected else 1
-        fuel_ok = (1 <= fuel_ratio <= 1.4 and s["bsfc_ratio"] == fuel_ratio
-                   and (not expected or s["mixture"] <= .62 or fuel_ratio > 1)
-                   and all(first[k] > 0 and abs(s[k] - first[k]*fuel_ratio) < 1.e-11 for k in MAP_POINTS))
+        fuel_ok = fuel_matches(first, s, expected)
         if matches and fuel_ok and (expected or s["power_loss"] == s["governor_rpm"] == s["throttle_cmd"] == 0):
             if paused or s["time"] > readings[0]["time"]:
                 print(phase, "enabled", s["enabled"], "active", s["active"],

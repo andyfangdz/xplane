@@ -53,7 +53,7 @@ PINNED = [
     "Electric pitch trim", "Electric roll trim", "NAV lights", "Strobe lights",
     "Landing lights", "INSTRUMENT dimmer", "Display backup", "Cabin doors",
     "Cabin fan / air conditioning", "Audio panel COM select", "Standby altimeter setting",
-    "Circuit breakers",
+    "Standby control push", "Circuit breakers",
 ]
 
 
@@ -80,8 +80,6 @@ class Parser(unittest.TestCase):
 class Checklist(unittest.TestCase):
     def test_pinned_controls(self):
         self.assertEqual([c for c, _, _ in cockpit_audit.CHECKLIST], PINNED)
-        for control in cockpit_audit.EXEMPT:
-            self.assertIn(control, PINNED)
 
     @unittest.skipUnless((AIRCRAFT / "SR20_G6.acf").is_file() and XPLANE.is_dir(),
                          "set SR20_AIRCRAFT to a package built from this tree")
@@ -91,8 +89,15 @@ class Checklist(unittest.TestCase):
         self.assertEqual(result["gaps"], [])
         self.assertEqual(result["broken"], [])
         found = {r["control"] for r in result["checklist"] if r["manipulators"]}
-        self.assertEqual(found | set(cockpit_audit.EXEMPT), set(PINNED))
-        self.assertGreaterEqual(len(result["manipulators"]), 220 + 47)
+        expected = set(PINNED)
+        if any("sr20g6/field/vent_panel" in m["targets"] for m in result["manipulators"]):
+            expected.update(c for c, _, _ in cockpit_audit.VENTS)
+        self.assertEqual(found, expected)
+        self.assertGreaterEqual(len(result["manipulators"]), 220 + 47 + 2)
+        baro, = [m for m in result["manipulators"] if "sr20g6/field/standby_right" in m["targets"]]
+        self.assertEqual(baro["kind"], "command_knob")
+        self.assertEqual(baro["targets"], ["sr20g6/field/standby_right", "sr20g6/field/standby_left"])
+        self.assertEqual(baro["center"], [-.290, 1.381, -.757])
         breakers = {t for m in result["manipulators"] for t in m["targets"] if "/cb_" in t}
         self.assertEqual(len(breakers), 47)
 

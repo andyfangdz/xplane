@@ -110,6 +110,19 @@ class Exterior(unittest.TestCase):
                 depth -= 1
                 self.assertGreaterEqual(depth, 0)
         self.assertEqual(depth, 0)
+        self.assertEqual(rows.count("\tTRIS\t351459 1020"), 2)
+        self.assertEqual(sum("sr20g6/field/halo_level" in r for r in rows), 1)
+        self.assertEqual(sum("generic_lights_brightness_ratio[10]" in r for r in rows), 1)
+        self.assertEqual(sum("sr20g6/field/ground_lit" in r for r in rows), 1)
+        self.assertEqual(rows[-6:-3], ["ANIM_begin",
+                                       "ANIM_hide\t-0.5 0.5 sr20g6/field/electrics_ready",
+                                       "ANIM_hide\t-0.5 0.5 sr20g6/field/ground_lit"])
+        self.assertEqual(rows[-1], "ANIM_end")
+        tips = [r.split() for r in rows if r.startswith("LIGHT_SPILL_CUSTOM\t")]
+        self.assertEqual([r.split() for r in rows[-3:-1]], tips)
+        self.assertEqual({float(r[1]) for r in tips}, {-5.74, 5.74})
+        for row in tips:
+            self.assertEqual(row[9:12], ["0", "-1", "0"])
         self.assertEqual(counts, [len(vertices), 0, 0, len(indices)])
         self.assertTrue(0 <= min(indices) <= max(indices) < len(vertices))
         self.assertEqual(sum(draws.values()), len(indices) - 3012)
