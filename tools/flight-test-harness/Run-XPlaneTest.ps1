@@ -15,7 +15,8 @@ param(
  [switch]$VisibleSimulator,
  [switch]$OpenXR,
  [string[]]$IsolateGlobalPlugin=@(),
- [ValidateSet('','after_prepare','after_launch','after_worker_launch','owner_exit_after_prepare')][string]$InjectFailure=''
+ [ValidateSet('','after_prepare','after_launch','after_worker_launch','owner_exit_after_prepare')][string]$InjectFailure='',
+ [ValidatePattern('\A[a-z][0-9]{3}[a-z]\z')][string]$FieldTrial
 )
 . "$PSScriptRoot/scripts/Session-Common.ps1"
 if($null -ne $TextureCacheGB -and ($TextureCacheGB -lt 0 -or $TextureCacheGB -gt 10)){throw 'TextureCacheGB must be between 0 and 10'}
@@ -27,6 +28,7 @@ $python=Join-Path $PSScriptRoot '.venv/Scripts/python.exe'
 $Config=[IO.Path]::GetFullPath($Config)
 $module=if($Mode -eq 'Performance'){'xpt.perf_cli'}else{'xpt.cli'}
 $field=$Mode -eq 'Field'
+if($FieldTrial -and !$field){throw 'FieldTrial requires Field mode'}
 if($field -and ($VisibleSimulator -or $OpenXR -or $RecordVideo -or $RenderingProfile -eq 'User' -or $InjectFailure -eq 'after_worker_launch')){
  throw 'Field mode requires a hidden 2D session without a recorder or worker'
 }
@@ -50,11 +52,26 @@ try{
  if($field){
   # A separate Web API client owns flight setup and sampling. No temporary
   # helpers, TorqueSim state, guidance worker or landing report are involved.
-  $aircraft=Join-Path $root 'Aircraft/SR20 G6 Field Edition'
+  $relative='Aircraft/SR20 G6 Field Edition'
+  if($FieldTrial){
+   $relative="Aircraft/SR20 G6 Field Trials/$FieldTrial"
+   $trialPath=Assert-InRoot (Join-Path $root $relative) (Join-Path $root 'Aircraft/SR20 G6 Field Trials')
+   $check=@('SR20_G6.acf','plugins/SR20Field/64/win.xpl')
+   foreach($path in @("$root/Aircraft","$root/Aircraft/SR20 G6 Field Trials",$trialPath,
+                         "$trialPath/plugins","$trialPath/plugins/SR20Field","$trialPath/plugins/SR20Field/64",
+                         "$trialPath/field-build.json","$trialPath/SR20_G6.acf","$trialPath/plugins/SR20Field/64/win.xpl")){
+    if((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint){throw "Linked trial path $path"}
+   }
+   $build=Get-Content -LiteralPath "$trialPath/field-build.json" -Raw|ConvertFrom-Json
+   foreach($file in $check){
+    if((Get-FileHash -LiteralPath "$trialPath/$file").Hash -ne $build.files.$file){throw "Field trial mismatch $file"}
+   }
+  }
+  $aircraft=Join-Path $root $relative
   $m.aircraft=Join-Path $aircraft 'SR20_G6.acf'
   $m.api_port=$ApiPort
   $sourceFiles=@(Get-Item -LiteralPath $m.aircraft)+@(Get-ChildItem -LiteralPath "$aircraft/plugins" -Recurse -File|Where-Object {$_.Extension -in @('.xpl','.dll','.lua')})
-  $simArgs+=@('--no_sound',('--script="'+$run+'/startup.test"'),'--load_acf="Aircraft/SR20 G6 Field Edition/SR20_G6.acf"')
+  $simArgs+=@('--no_sound',('--script="'+$run+'/startup.test"'),('--load_acf="'+$relative+'/SR20_G6.acf"'))
   if($NoDefragment){$simArgs+='--gfx_no_defragment'}
   $m.preflight=Assert-SimReady -XPlaneRoot $root -ApiPort $ApiPort -Arguments $simArgs
  }else{

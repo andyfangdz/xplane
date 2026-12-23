@@ -30,6 +30,8 @@ If external hardware software writes control axes despite `--no_joysticks`, isol
 
 ## SR20 G6 Field Edition
 
+For a cold start in a separate trial, add `-FieldTrial r136c` to the Field harness or `tools/sr20g6/session.ps1`. The identifier must have one letter, three digits and one letter. The harness resolves it under `Aircraft/SR20 G6 Field Trials`, checks the aircraft and native plugin against the build manifest and passes that ACF to X-Plane at launch. Set the flight client's aircraft path and version to the same trial. Omit the switch to keep the Field Edition startup path.
+
 Use `-Mode Field` with the separately installed [SR20 G6 Field Edition](../sr20g6/) for a hidden session driven by its Web API trials. This mode hashes the Field Edition ACF and plugin files and skips the TorqueSim setup, helper deployment and landing worker. The installation guard, preference backup, owner watchdog and recovery still apply.
 
 Run `./Run-XPlaneTest.ps1 -Mode Field -Name XPT_Field_01 -ApiPort 8097` in a dedicated PowerShell 7 process. The simulator starts with the Field Edition ACF. Wait for `simulator-readiness.json` under `Output/performance-tests/XPT_Field_01` before starting the client on the same port. That marker confirms 20 seconds of Web API availability and at least two seconds on the simulator clock. The client must load and verify the aircraft for each trial.
