@@ -97,9 +97,23 @@ the larger roughness value. Total loss is limited to 98% (the start gate's
 2% floor). A seized engine is stopped through the simulator's engine failure
 and a friction ratio of 10, which also stops the propeller: the simulator's
 own seizure failure only cuts the power. The 5.5 qt pickup curve and starvation response are estimates.
-Gauge failure alone cannot reduce power. The custom oil pressure gauge shows
-the simulator's indicated pressure times `supply` times the gallery fill
-(oil.rs), or the oil model's decaying pressure while the pump has failed.
+Gauge failure alone cannot reduce power. The custom oil pressure gauge uses
+the simulator's indicated pressure, adjusted for cold oil, times `supply`
+times the gallery fill, or the oil model's decaying pressure while the pump
+has failed. The native simulation, lubrication decisions and wear still
+use the original inputs.
+
+The 1.38 cold correction in [oil.rs](../../crates/sr20g6-core/src/oil.rs)
+fits [one recorded G6 warm-up](../../docs/sr20g6/recorded-1.38.md).
+At 1,500 RPM or above it adds 0.24 psi per °C below 85 °C and a further
+0.74 psi per °C below 43 °C. It stops increasing below 15 °C. The
+increment tapers to zero from 1,500 to 500 RPM. Its full value applies to
+native readings of 65–75 psi. It tapers away toward 55 and 115 psi,
+preserving native low and high failures. These slopes, breakpoints and
+extrapolation limits are model assumptions. Oil grade and actual pressure
+regulator setting for the recorded aircraft are unknown. Use
+`eis_oil_psi` to check the custom gauge (-1 unavailable), `oil_psi` for
+the modeled pump and `native_oil_psi` for the simulator's engine.
 
 [engine_health.rs](../../crates/sr20g6-core/src/engine_health.rs) blends the normal governor
 pitch rate toward a 12°/s return to the fine stop as starvation increases.
@@ -124,10 +138,16 @@ roughly 0.275 in the native port before cranking.
 
 The model estimates up to 0.25 of that normalized port capacity during
 warm, fueled running. The estimate builds with a two-second time constant
-and decays over 240 seconds when stopped. On a ground restart with fuel
+and begins to decay at shutdown. The excess over 0.18 drains on a
+45 s time scale. The film also loses 0.00016 of port capacity per second
+until dry. See the [parked restart comparison](../../docs/sr20g6/engine-1.39-ap.md#one-warm-charge-after-parking)
+for the simulation assumptions and uncertainty. On a ground restart with fuel
 pressure, mixture at cutoff and no existing prime, the plugin transfers
 the estimate to X-Plane's intake once on starter engagement. It expires
-even after a failed attempt. `warm_charge` reports the requested transfer.
+even after a failed attempt. `warm_film` is the amount still stored.
+`warm_charge` is the requested transfer on the most recent engagement.
+The warm-start logic and the flood-clearing logic cannot both supply fuel.
+A stopped engine with warm oil alone has no reserve.
 This is an empirical simulator approximation. It leaves starter, mixture,
 ignition and first firing under pilot and simulator control. Actual fuel
 film, hot soak and restart limits have no independent calibration.
@@ -211,18 +231,18 @@ simulator's intake and sets its engine failure until the propeller stands, for
 three seconds at most. What is left of the charge waits for the next crank.
 Cranking at cutoff with the power lever open dries
 the charge as the start model does; a rich mixture keeps adding to it. A
-charge inside the window lets the engine catch. The simulator fires only
-with fuel in its own intake, which a failed attempt uses up, so when the
-model's charge is inside the window during a crank at cutoff and the
-simulator's intake is dry, the plugin puts back the intake fuel a normal
-prime leaves (0.275, measured in 1.17b): the flooded engine fires during
-the clearing crank, as the handbook expects. It does not speed up until the
-mixture comes in, so there is no cue on the tachometer: bring the mixture in
-after a few seconds of cranking (flown on the first firing and at five
-seconds, `SR20FE_SQ7`). An engine found running,
-or relit by a windmilling propeller, is never held. Nor is the simulator's own
-automatic or quick start: it cranks without priming, so for a minute after
-that command the gate stays open. The gate acts through
+charge inside the window lets the engine catch. As of 1.39 AP, only an
+observed flood can leave a clearing reserve. If the native intake has
+already emptied, the ground model can transfer that reserve once during
+a clearing attempt. It caps the transfer at 0.275 normalized units,
+reduced in proportion to the remaining equivalent prime below 3.5 seconds.
+It never tops up an ordinary dry crank. `wet_reserve` tracks eligibility,
+not fuel quantity. The advisory cooldown also covers weak combustion
+that is still present on the frame the starter is released.
+
+The gate stays open for an engine found running, a windmilling relight
+and the first minute following an automatic or quick start. The simulator
+cranks without priming on these commands. The gate acts through
 the power limit the plugin already owns and those two values, which it writes
 only during a start. Disabling the plugin or a new flight takes back an engine
 failure the plugin set, and one set by anybody else is left alone.
@@ -254,10 +274,25 @@ aircraft's own for two seconds, or when an aircraft or airport loads.
 Read-only datarefs: `oil_psi`, `oil_delivery`, `oil_temp_rise_f`,
 `oil_damage`, `seized`, `filter_ice`, `induction_blockage`,
 `induction_opening`, `alt_air`, `start_caught`, `start_quality`,
-`start_factor`, `start_charge_s`, `flooded`, `underprimed`, `feed_surge`,
+`start_factor`, `start_charge_s`, `start_weak_peak`, `start_weak_s`,
+`warm_charge`, `warm_film`, `wet_reserve`, `deposit_loss`,
+`flooded`, `underprimed`, `feed_surge`,
 `feed_air_s`, `starved`, `feed_loss`, `ignition_loss`, `dead_cylinders`,
 `egt1_f`..`egt4_f`, `cht1_f`..`cht4_f`, `conflict`. Simulator check:
 [engine_study.py](engine_study.py), one phase per run.
+
+The weak-firing peak is the maximum allowed fraction of normal engine
+power while a failed attempt is held by the ignition model. The duration
+counts those physics frames. Both reset on a new starter engagement.
+Separate reads of the firing flag and the instantaneous power fraction
+can span the release of the starter.
+
+In 1.39 AP, natural plug deposits continue to affect power and roughness.
+They no longer release the ground induction and fuel corrections at
+the first nonzero loss. The permitted loss must match the deposit
+calculation, including ordinary timing on a single magneto. Wear,
+faults, fuel starvation and weak firing keep their independent checks.
+The plugin still releases its extra ground corrections on departure.
 
 ## Offline checks
 
@@ -275,3 +310,36 @@ samples, stopped engines, zero-timestep queries and agreement at 1 and
 also exercise priming, starter timing, governor faults, severe oil loss and
 restoration after disable. They use synthetic sensor inputs independently of
 X-Plane's flight model.
+
+## A complete engine cycle in the simulator
+
+Use an isolated 1.39 trial and the hidden aircraft test session.
+The two observers below are intended for that harness. Use the
+same trial file and version on both. Keep full-rate simulation
+and let the harness handle the exit and restoration.
+
+1. Run `engine_cycle.py --soak 40` as a single card. Use
+   `--soak 135 --brisk` to exercise a larger power change and
+   `--soak 90 --meter` for a separate fixed-throttle segment.
+   These are three distinct flights. The test starts cold, taxis,
+   checks the magnetos, takes off at Caldwell, changes mixture
+   in level flight, lands and stops before a warm restart.
+2. Queue `condition_readback.py --previous 0002-cycle --reload`
+   immediately after the cycle, substituting the actual sibling
+   directory name. It requests a new cold flight and then a full
+   aircraft reload. It compares both resulting states with the
+   pre-reload file and the state after the flight. It never sets
+   any of the persisted values. The optional `--standalone` mode
+   replaces `--previous` for troubleshooting after a short ground
+   test. It cannot verify a flight.
+3. After the harness quits and restores the session, run
+   `reference_cycle.py` with the session directory. This checks
+   for a real unload and second plugin start. It also verifies
+   the hashes of the scripts and trace, the checks throughout
+   the flight and the exact condition record. The engine hours
+   at reload precede subsequent running-engine tests.
+
+See the [systems results](../../docs/sr20g6/engine-1.39-ap.md#post-flight-condition-and-controls).
+The save file contains operating hours, time since inspection,
+oil quantity, deposits and wear. Neither residual starting fuel
+nor exhaust heat is part of this record.

@@ -1,6 +1,6 @@
 # SR20 G6 Field Edition 1.13 flight checks
 
-For the current release use the [1.18 study guide and verification record](study-1.18.md). These earlier results remain available for comparison.
+See the [current trial guide](README.md#identifying-the-138-trial) for 1.38. The [1.18 study guide and verification record](study-1.18.md) and the 1.13 results below are historical comparisons.
 
 See the [1.16 weight and balance checks](weight-balance.md#simulator-checks)
 and [1.14 engine instrument checks](eis.md#simulator-checks) for the MFD

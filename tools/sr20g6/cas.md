@@ -33,17 +33,15 @@ this project's wording.
 
 ## Layout
 
-The X1000 draws the older G1000 style, so both windows follow the Perspective
-and Nav III figures, not the rounded Perspective+ one. Positions are display
-texels of 1024 x 768.
+Both windows use the legacy X1000 font and the Perspective and Nav III
+layouts. Coordinates are texels on a 1024 × 768 display.
 
-* **Message window.** Right of the vertical speed tape, its foot level with
-  the barometric setting (y 484), growing upward one 19-texel line at a time;
-  the same 11 x 24 lettering as the X1000's own windows, set 10 apart (9.8 in
-  the figure) so that the longest message fits. The X1000's vertical speed
-  readout is wider than Garmin's and ends 8 texels inside the window, so a list
-  of three or more lines can cover half of its last digit in a descent. That
-  digit is always 0.
+* **Message window.** In the 1.39X trial the left edge sits at x 880, two
+  texels beyond the vertical speed pointer. The right edge reaches x 1024.
+  The bottom stays level with the barometric setting at y 484. Each new
+  line adds 19 texels at the top. The window keeps the 11 × 24 X1000
+  lettering. Long labels lose some space between words first. If more
+  room is needed, letters sit closer together with their shapes intact.
 * **Alerts window.** 306 x 224 texels above the transponder code and the
   clock, exactly where the X1000 puts its own (measured on a capture with the
   plugin switched off) and within four texels of the figure's size. Cyan title
@@ -55,8 +53,8 @@ texels of 1024 x 768.
 
 ## Messages
 
-29 messages, 47 message/level pairs. Level letters: W warning, C caution,
-A advisory. "Owner" is the model the condition comes from.
+The 1.39Y systems trial has 37 messages and 55 message/level pairs.
+The table uses W for warning, C for caution and A for advisory.
 
 | Message | Levels | Condition (owner) | Tone |
 | --- | --- | --- | --- |
@@ -81,10 +79,18 @@ A advisory. "Owner" is the model the condition comes from.
 | PITOT HEAT REQD | C | switch off with outside air under 5 C for 15 s | in the air only |
 | FLAPS OVERSPEED | C | 100% above 115 KIAS or 50% above 155 KIAS for 5 s | single |
 | TAKEOFF FLAPS | C | on the ground, at least 2500 RPM, flaps not within 5% of 50% (estimate) | single |
-| STALL WARN FAIL | C | STALL WARNING breaker unpowered | single |
+| STALL WARN FAIL | C | STALL WARNING breaker unpowered or detector failed | single |
 | PARK BRAKE | C | parking brake set | silent |
 | PFD FAN FAIL / MFD FAN FAIL | A | PFD (AVIONICS FAN 2) or MFD (AVIONICS FAN 1) powered with its fan breaker unpowered | silent |
 | FLAPS CLIMB | A | in the air, flaps out, at least 2500 RPM, climbing over 300 fpm for 60 s (estimate) | silent |
+| AP MISCOMPARE | C | Two aligned, powered AHRS units disagree on pitch or bank | single |
+| ALTITUDE SEL | A | Coupled VS commands a climb or descent away from the armed altitude | silent |
+| NO ADC MODES | C | A coupled pilot AP has reverted to PIT and its air data input remains unavailable | single |
+| AP/PFD DIF ADC | C | Coupled pilot AP uses ADC 1, powered PFD uses ADC 2, both sources available | single |
+| AP/PFD DIF AHRS | C | Coupled pilot AP uses AHRS 1, powered PFD uses AHRS 2, both sources aligned | single |
+| ROL MODE | A | Pilot flight director in Roll Hold for 30 seconds | silent |
+| HDG MODE | A | Pilot flight director in Heading Select for ten minutes without changing the bug | silent |
+| COURSE SEL | A | In Roll Hold with NAV armed, the ground track misses the selected course | silent |
 
 A message the table gives only one level shows at that level whatever the
 severity (ESS BUS: a low essential bus is a warning).
@@ -96,10 +102,36 @@ PFD FAN FAIL and MFD FAN FAIL stand in the message window as the POH's
 advisories (3A-15). The Garmin guide lists the fans only among the messages
 of the Alerts window.
 
-Left out: messages of options this aircraft does not have (air conditioning,
-ice protection, oxygen, traffic and terrain alerts, autopilot annunciations,
-which the X1000 draws itself). The STALL and SPIN voice calls are not
-reproduced.
+The alert list omits optional ice protection, oxygen, traffic and terrain
+messages. Autopilot status uses the flight display, including the
+[1.39 disconnect warning](avionics.md#ap-disconnect-indications-in-the-139-trial).
+The simulation omits the STALL and SPIN voice calls.
+
+The two AFCS messages follow [Garmin pp. 503–504](https://static.garmin.com/pumac/190-02183-03_a.pdf#page=523)
+and [11934-S57 pp. 7–9](https://img1.wsimg.com/blobby/go/b935e94d-5f2f-4b56-b1d0-4fa3f3c5e20a/downloads/903033e6-5dce-403d-9f2f-c8afe9801657/GFC%20700%20Automatic%20Flight%20Control%20System%20%28Persp.pdf?ver=1738266302330#page=7).
+For a pitch difference above 5° or bank difference above 6°, the amber
+PIT or ROL comparison mark appears first. The model confirms the same
+condition across successive samples for 0.1 s before requesting release
+of both director and AP. Isolating one source clears the disagreement,
+leaves a white comparison mark and does not engage the AP. The time
+filter and the scope of this simulation are described in the
+[avionics notes](avionics.md#attitude-and-altitude-checks-in-139u).
+
+The ALTITUDE SEL line distinguishes a climb from a descent in the expanded
+Alerts window. It requires an armed target over 100 ft away, a selected
+magnitude of at least 100 ft/min and at least 50 ft/min of measured motion
+in that direction. These three margins are model choices. The alert clears
+on correction, cancellation, LVL, loss of coupling or protection taking
+over the pitch channel. Neither practice message changes flight guidance.
+
+In the systems trial a closed breaker cannot clear an externally failed
+pressure switch. A failed detector suppresses the red STALL indication
+and its use as evidence for an automatic disconnect. The [detector
+check](stall_detector.py) compares both inputs and their recovery.
+See [POH 7-66](https://atlasaviation.com/wp-content/uploads/2025/09/Cirrus-SR-20-G6-POH.pdf#page=292).
+The native failure input is `sim/operation/failures/rel_stall_warn`.
+X-Plane still supplies the warning horn. The aircraft does not model
+new ice accumulation at the pressure port.
 
 ## Behaviour
 
@@ -142,13 +174,42 @@ reproduced.
   and battery messages read through it; everything else stays. With every
   display dark the list is empty.
 
-Where it shows: the pilot display in normal and reversionary mode, and the
-MFD in reversion when the pilot display is dark. While the window is drawn on
-the pilot display the plugin answers `sim/GPS/g1000n1_softkey12` first and
-passes on the presses that open or close a window, and takes
-`g1000n1_fms_inner/outer_up/down` while the Alerts window is open. With no
-message listed both are the X1000's alone. On the MFD-only case the MFD softkey belongs to
-the engine pages: acknowledge with `sr20g6/field/cas_ack`.
+### System messages in 1.39
+
+The PFD carries the normal CAS and Alerts windows. In display backup each
+working display has key 12, an independent list and its own FMS cursor.
+Both see acknowledgements immediately. A press on one screen leaves the
+other screen's list where it was. Turning either FMS ring scrolls only its
+own list. CLR closes that list. With no aircraft alert the native key passes
+through, including access to X-Plane's own messages.
+
+The [Perspective+ alert levels](https://static.garmin.com/pumac/190-02183-03_a.pdf#page=520)
+include a fourth, silent level. **MESSAGE** flashes in white and has no
+upper CAS line. A warning, caution or advisory takes priority. Acknowledging
+the message opens the Alerts list. Cleared system messages dim during review
+and disappear after the last list closes. A fault that returns flashes again.
+The original 29 CAS entries keep their numbers, removal rules and sounds.
+AP MISCOMPARE and ALTITUDE SEL use 30 and 31. The [source cautions](avionics.md#ap-and-pfd-sources-in-139v) use 32 for NO ADC MODES, 33 for AP/PFD DIF ADC and 34 for AP/PFD DIF AHRS. They describe the pilot AP and PFD. The source choices on the MFD in display backup do not change them. The [timed advisories](avionics.md#timed-flight-director-messages-in-139w) use 35 for ROL MODE and 36 for HDG MODE.
+[COURSE SEL](avionics.md#elevator-trim-and-course-selection-on-139y) is 37. Acknowledgement leaves the armed NAV mode and needle alone.
+
+| Input | Indication |
+| --- | --- |
+| A receiver failure with its integrated avionics unit available | GPS1 SERVICE or GPS2 SERVICE |
+| An unavailable integrated avionics unit | FAILED PATH |
+| Both navigation paths unavailable or native shared position lost | GPS NAV LOST |
+| Radio unavailable with its upstream avionics unit available | COM1 SERVICE or COM2 SERVICE |
+| Inoperative transponder | XPDR1 FAIL |
+
+The labels follow [the message tables](https://static.garmin.com/pumac/190-02183-03_a.pdf#page=529).
+These are simulator mappings. There is no detailed unit self-test or repair
+diagnosis. On the current systems trial, a single fault via **Guidance**
+leaves a working receiver and gives its service message. The native
+primary GPS failure can also remove the navigation solution, with
+[GPS NAV LOST](https://static.garmin.com/pumac/190-02183-03_a.pdf#page=533)
+in addition to GPS1 SERVICE. A missing flight plan alone never triggers GPS NAV LOST. The
+master switch and actual powered displays gate these messages. On the ground,
+`backup_card.py --messages` checks the individual inputs, both GPS paths
+together, priority, recovery and the two cursors on a separate trial.
 
 ## Sound
 
@@ -163,12 +224,18 @@ to the chime yet.**
 ## Datarefs and commands
 
 `sr20g6/field/` + `cas_warnings`, `cas_cautions`, `cas_advisories`,
-`cas_unacked`, `cas_softkey` (0 ALERTS, else the flashing level 1 to 3),
+`cas_unacked`, `cas_softkey` (0 ALERTS, 1–3 CAS, 4 MESSAGE),
 `cas_window`, `cas_cursor` (line under the Alerts window's cursor, 0 the
 first), `cas_chimes` (tones started), `cas_played` (tones the simulator
 accepted), `cas_draws`, `cas_practice` (writable), `cas_line_0` to
 `cas_line_11` (message number + 100 x level + 1000 when acknowledged, 0
 empty). Command `cas_ack` presses ALERTS.
+
+The `cas_message_active`, `cas_message_pending` and `cas_message_cleared`
+masks use 1 and 2 for GPS, 4 for an avionics path, 8 for navigation loss,
+16 and 32 for COM, and 64 for the transponder. These lower-list entries
+are independent of `cas_unacked` and `cas_line_*`. Append `_pfd` or
+`_mfd` to `cas_window` and `cas_cursor` to read a specific display.
 
 ## Checks
 

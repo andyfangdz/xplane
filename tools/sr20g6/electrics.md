@@ -34,7 +34,7 @@ document, and its drawing agrees with its text.
 | Landing lights | MAIN DIST 1 through a 7.5 A MCU fuse | The 15 A LANDING LIGHTS breaker on MAIN BUS 3, with no MCU fuse or relay | AMM |
 | BAT 1 capacity | 10 Ah | 11 Ah | 11 Ah |
 | ALT 1 caution | Low output | Below 2 A with Main Bus 1 below 27 V (5-30). Below 2 A for 20 seconds (24-30) | Both conditions together |
-| PFD on BAT 2 alone | About 30 minutes | No figure | About 80 minutes, see the estimates |
+| PFD on BAT 2 alone | About 30 minutes | No figure | About 30 minutes at the 1.38 reference load. See [BAT 2 calibration](#bat-2-calibration-in-138) |
 
 An older public AMM for earlier Perspective serials gives 28.0 and
 28.75 V set points, a 31.75 V trip and a 60 A bus tie fuse. None of the
@@ -89,9 +89,17 @@ Ratings are amps. Bus tags match the breaker window.
 The AMM text states 44 of the 47 ratings. ROLL TRIM, FLAPS and CABIN
 AIR CONTROL are read from POH Figure 7-11. None is an estimate.
 
-Units with two feeds run from either: the PFD (PFD A, PFD B), the MFD
-(MFD A, MFD B), the standby attitude module (STDBY ATTD A, B) and the
-two ADAHRS.
+The PFD, MFD and MD302 each have two feeds. Each takes its load from
+one live feed. An estimated 75 mV deadband keeps the display's own
+current from swapping feeds every frame when both voltages are close.
+Opening the active breaker bypasses the deadband. The two ADAHRS are
+separate units with one supply each. In 1.39 each unit drives its own
+pair of attitude and air data failures. The fitted second GSU 75 has
+no power on BAT 2 alone. On the legacy PFD, [SENSOR](eis.md#sensor-selection)
+selects the ADC and AHRS independently. An automatic transfer of attitude
+does not restore air data. Power and outside temperature on the engine
+page follow the selected ADC. Earlier builds used a single pair of
+failure flags for both units.
 
 A breaker opens on its own at sustained overload. Twice its rating opens
 it in about two seconds. An MCU fuse blows the same way and cannot be
@@ -108,30 +116,34 @@ restoring power repairs it.
 | FUEL QTY, ENGINE INSTR, STALL WARNING | Quantity sensing, engine instruments, stall warning |
 | ROLL TRIM, PITCH TRIM, AP SERVOS | Electric trim and autopilot servos |
 | GPS NAV GIA 1 and 2, COM 1 and 2, XPONDER, DME / ADF | The matching radio or integrated avionics unit |
-| PFD A + B, MFD A + B, ADAHRS 1 + 2 | The display or attitude and air data, when both feeds are gone |
+| PFD A + B, MFD A + B | The corresponding display, when both feeds are gone |
+| ADAHRS 1, 2 | In 1.39F, each unit loses its own ADC and AHRS together |
 | STDBY ATTD A + B | The MD302 module goes to its own battery (see [Standby attitude module](#standby-attitude-module)) |
 | ALT 1, ALT 2 | The alternator loses its field and drops off line |
 | BAT 2, STARTER | The backup battery, the starter |
 | ESSENTIAL POWER, AVIONICS | Everything on ESS BUS 1, everything on the AVIONICS bus |
 | CABIN LIGHTS | Instrument, panel and cabin lights (`rel_lites_ins`, `rel_clights`). POH 7-56: the displays go to their daytime photocell brightness, they stay on |
-| A/C COND, A/C COMPR, CABIN FAN, CABIN AIR CONTROL | The air conditioning and cabin fan (`rel_HVAC`); all four must be in |
+| A/C COND, A/C COMPR, CABIN FAN, CABIN AIR CONTROL | X-Plane groups these under `rel_HVAC`. T distinguishes their effects on the [cabin panel](#cabin-air-in-138t). |
 | KEYPADS / AP CTRL | The autopilot controller and FMS keyboard (`rel_otto`, POH 7-73) |
-| AUDIO PANEL | The marker receiver and audio panel (`rel_marker`, POH 7-76). The fail-safe COM 1 path of POH 3A-23 is not modelled |
+| AUDIO PANEL | The marker receiver and audio panel (`rel_marker`, POH 7-76). The [pilot's direct COM 1 path](#audio-panel-power-loss) is included on 1.38. |
 | AVIONICS FAN 1, 2 | `mfd_fan_fail`, `pfd_fan_fail` go to 1 while that display is powered: the MFD FAN FAIL and PFD FAN FAIL advisories of POH 3A-15 ([alerts](cas.md)) |
 
 Every breaker, with what its pull does in X-Plane:
 
 | Breaker | Consequence |
 | --- | --- |
-| CONV LIGHTS | Load only, see below |
-| A/C COND, A/C COMPR, CABIN FAN, CABIN AIR CONTROL | Air conditioning and fan fail |
+| CONV LIGHTS | Dome, footwells, entry steps and baggage lamps on the 1.38 trial |
+| A/C COND or A/C COMPR | Cooling and recirculation off. The Field blower can still run. |
+| CABIN FAN | Blower, cooling and recirculation off. The vent selector remains available. |
+| CABIN AIR CONTROL | Panel, blower, cooling and recirculation off. The outlet selection is retained. |
 | ALT 1, ALT 2 | That alternator drops off line |
 | STARTER | Starter fails |
 | AVIONICS FAN 1, 2 | Fan advisory for the MFD, PFD |
 | NAV, STROBE, LANDING LIGHTS | That light |
 | PITOT HEAT, FLAPS, FUEL PUMP | Heater, flap motor and its indicators, boost pump |
 | EVS CAMERA, 12V & USB POWER, ICE LIGHTS, DATA LINK / WX, TRAFFIC | Load only, see below |
-| MFD A, MFD B, PFD A, PFD B, ADAHRS 1, 2 | The unit, when both its feeds are out |
+| MFD A, MFD B, PFD A, PFD B | The display when both its feeds are out |
+| ADAHRS 1, 2 | Associated ADC and AHRS in 1.39F. Standby attitude, airspeed and altitude use their own instruments. |
 | GPS NAV GIA 1, 2, COM 1, 2, XPONDER, DME / ADF | That radio or integrated unit |
 | ENGINE INSTR, FUEL QTY, STALL WARNING | Engine instruments, quantity, stall warning |
 | ROLL TRIM, PITCH TRIM, AP SERVOS | Trim motors, autopilot servos |
@@ -139,15 +151,14 @@ Every breaker, with what its pull does in X-Plane:
 | STDBY ATTD A, B | MD302 on its own battery when both are out |
 | CABIN LIGHTS | Instrument and cabin lighting |
 | KEYPADS / AP CTRL | Autopilot controller |
-| AUDIO PANEL | Marker receiver, audio panel |
+| AUDIO PANEL | Marker receiver, audio panel lights and pilot routing |
 
-Six stay load-only. Their circuit and current are modelled, and each
-publishes `<name>_powered` for anything that wants to show it:
+Five breakers model the current and supply status only. Each publishes
+`<name>_powered` for other equipment.
 
 | Breaker | Why it has no further effect |
 | --- | --- |
-| CONV LIGHTS | Dome, footwell and baggage lights are generic light switches in the donor scripts; X-Plane has no failure flag for them |
-| EVS CAMERA | Not fitted to this aircraft |
+| EVS CAMERA | No camera fitted. The breaker has supply and short protection but no camera load |
 | 12V & USB POWER | The 36 W accessory load drops; nothing in the simulator uses the socket |
 | ICE LIGHTS | The converted cockpit has no ice light switch (the bolster position is blanked) |
 | DATA LINK / WX | X-Plane has no failure flag for the datalink weather receiver |
@@ -202,6 +213,7 @@ All commands and datarefs share the prefix `sr20g6/field/`.
 | `fault_alt1_volts`, `fault_alt2_volts` | That regulator runs away high. Above 32 V the protection opens the alternator's breaker |
 | `fault_no_trip` | The overvoltage protection does not act |
 | `fault_diode` | The MAIN DIST 2 to essential diode conducts both ways |
+| `fault_gps1`, `fault_gps2` | Interrupt or restore an individual receiver without pulling the GIA or its radios. Available on Guidance in 1.39 |
 | `cb_mech_pump`, `cb_flow` | Engine-driven fuel pump fault, fuel flow sensor fault (kept from 1.19) |
 | `ground_power` | Connect or remove a 28 V cart |
 | `cb_reset` | Push every breaker in, replace fuses, clear practice faults and shorts. Battery charge stays |
@@ -227,6 +239,8 @@ Read-only datarefs. Check `electrics_ready` before reading the rest.
 | `bus_<name>_volts`, `bus_<name>_amps` | Each node: `ess1`, `ess2`, `main1`, `main2`, `main3`, `noness`, `ac1`, `ac2`, `avionics`, `conv`, `mdb1`, `mdb2`, `edb`, `bat1_terminal`, `bat1_relay` |
 | `cb_<key>_open`, `_blocked`, `_amps`, and `short_<key>` | 0 in, 1 pulled, 2 tripped. Blocked means X-Plane holds that item failed |
 | `breakers_open`, `fuses_open` | Counts |
+| `fuse_<key>_amps`, `fuse_<key>_open` | MCU link current and latched state, including `fuse_conv_open`. A breaker reset cannot replace a fuse |
+| `pfd_powered`, `mfd_powered` | Power present at either input. A powered unit can still fail or show invalid data |
 | `source_mask` | ALT 1 (1), ALT 2 (2), ground power (4), BAT 1 (8), BAT 2 (16) |
 | `backup` | 0 alternator or ground power, 1 BAT 1 with or without BAT 2, 2 BAT 2 alone, 3 unpowered |
 | `ground_power`, `external_relay`, `external_amps`, `starter_amps` | External power and starter |
@@ -237,10 +251,135 @@ Read-only datarefs. Check `electrics_ready` before reading the rest.
 | `<name>_powered` | 1 while the circuit is fed: `conv_lights`, `cabin_fan`, `mfd_fan`, `pfd_fan`, `evs`, `usb`, `ice_light`, `keypads`, `audio`, `datalink`, `traffic` |
 | `electrics_interruptions` | Stretches this flight where the plugin sat out frames outside pause |
 
+## Power continuity with the engine stopped
+
+In 1.37G the engine sample could reject a short reverse shaft movement
+as the unfired engine settled. The network retained the breaker's open
+state internally but stopped imposing that state on the simulator.
+The 1.38 trial treats readings between −100 and −30 RPM as stopped only
+while on the ground below 0.25 m/s with engine, starter and ignition off.
+This extends the earlier small-negative allowance. The upper bound on
+reverse speed is a simulator input guard. The service interlock still
+checks actual shaft speed and inhibits service at 1 RPM or more in
+either direction.
+
+`parked_card.py` uses BAT 1 with the simulated pitch trim breaker out.
+The observer records the shaft, electrical activity, breaker, native
+failure and service access together. It never drives the propeller or
+the trim motor. A run with no recoil checks continuity but cannot
+demonstrate the correction. Check the separate motor and cutout
+exercise in [forces.md](forces.md#parked-simulator-check) as well.
+
+## Audio panel power loss
+
+The [POH, 3A-23](https://atlasaviation.com/wp-content/uploads/2025/09/Cirrus-SR-20-G6-POH.pdf#page=119)
+and [GMA 350/350c guide](https://static.garmin.com/pumac/190-01134-12_L.pdf#page=38)
+describe the direct pilot connection to COM 1 with a dead audio panel.
+The trial models this through X-Plane's pilot selectors. With a radio bus
+live and the panel unpowered, it selects COM 1 for the pilot microphone
+and receiver, deselects COM 2 and the two NAV monitors, and extinguishes
+the panel indicators. Opening the COM 1 breaker can silence the receiver
+even then. The bypass cannot restore a failed radio.
+
+The plugin never operates PTT, changes frequencies or volume, or selects
+copilot audio. It waits for an idle transmitter before changing selectors.
+It restores the previous selection if it still owns the entire route.
+An external change inhibits further writes until the panel recovers.
+Missing controls or activity indications disable selector writes.
+`audio_direct` reports confirmed selector readback and
+`audio_selection_blocked` reports loss of control of the route.
+Separate pilot headset, speaker and microphone circuits and actual
+intercom sound are outside the test.
+
+For a simulator check run [audio_card.py](audio_card.py) in the cold
+trial with COM 2 and NAV 2 selected by the test. It checks the panel
+breaker, COM 1 breaker, AVIONICS master and both restorations. Use
+`audio_card.py review path/to/audio.json` for offline review. The 1.37G
+baseline left COM 2 and NAV 2 selected and the lamps lit at all four
+unpowered observations. The recorded PTT and transmit indications were
+inactive and neither frequency changed.
+
+## Convenience lighting
+
+The 1.38 trial models the optional installation described on POH 7-57
+and 7-58. Use the three detents on the headliner ahead of the dome.
+The separate reading lamps still use CABIN LIGHTS.
+
+| Switch | Dome and footwells | Both steps | Baggage compartment |
+| --- | --- | --- | --- |
+| OFF | Dark | Dark | Dark |
+| AUTO (initial) | Either cabin door open | Either cabin door open | Baggage door open |
+| ON | Lit | Either cabin door open | Baggage door open |
+
+The five-amp CONV LIGHTS breaker and its upstream fuse must both conduct.
+The feed comes directly from BAT 1 even with the master off. With aircraft
+power off, an open door or selection starts a three-minute timeout.
+The POH specifies several minutes. The exact delay and the assumed draws
+of 0.02 A for the controller, 0.55 A for dome and footwells, 0.20 A for
+steps and 0.16 A for baggage are estimates. The switch geometry, spill
+and colours are estimates. The remote key fob is absent.
+
+The [Spectra supplement 11934-S56, pp. 3–5](https://www.aeroccidente.com/wp-content/uploads/2020/06/POH-Cirrus-SR20.pdf#page=337)
+describes two more pairs of lights. With the headliner switch at AUTO or ON,
+either cabin door starts **60 seconds** of downward wingtip lighting. Closing
+both doors ends it immediately. A baggage door alone has no effect. With
+BAT 1 off, the halo lights follow the same door timer. With BAT 1 on,
+they remain lit on the ground and below about 300 ft AGL. The OFF detent
+disables both pairs. AMM 33-40 for the selected installation places both
+on the five-amp CONV LIGHTS breaker. The original supplement disagrees
+on the breaker rating and bus. We use its door and height logic where
+it agrees with AMM 33-40 pp. 1–2. Five-minute key-fob operation is outside
+this configuration.
+
+The trial estimates 0.24 A for both downward lamps and up to 0.40 A for
+both halos. The X-Plane photocell controls brightness with an estimated
+20% night minimum. The lens material can light on the permanent feed
+even with the main buses off. The native halo light emitters still depend
+on simulator bus power. Neither beam pattern nor brightness is calibrated.
+
+The **12V & USB POWER** breaker is separate. AMM 24-50 lists two dual
+USB outlets plus a power card for the 12 V outlet and noise-cancelling
+headsets. With nothing plugged in, 1.37G budgeted 0.20 A. Keeping that
+estimate and adding full-brightness halos gave 10.02 A in the BAT 1
+meter test, narrowly outside the 0–10 A range. With the headliner
+switch OFF the result was 9.66 A.
+
+The trial uses the no-load limit of 25 mA per dual outlet from the
+[AeroPower specifications](https://sarasotaavionics.com/avionics/aeropower)
+and the 80 mA typical draw of a comparable [28 to 12 V converter](https://www.craneae.com/sites/default/files/2025-09/SMFLHP%252520Series%2525E2%252584%2525A2%252520Datasheet.pdf#page=8),
+3.64 W in total at 28 V. Both are estimates from related products.
+The headset load is zero. The simulated accessory still adds 36 W
+on the input side. Both headliner settings must meet the AMM current
+range. This circuit is on MAIN BUS 3 and does not draw on BAT 2.
+
+Under `sr20g6/field/`, the commands are `cabin_light_off`,
+`cabin_light_auto` and `cabin_light_on`. Monitor `cabin_light_mode`
+(0, 1, 2), `conv_remaining_s`, `dome_lit`, `steps_lit`, `baggage_lit`,
+`wingtip_remaining_s`, `ground_lit` and `halo_level`.
+`conv_lights_powered` reports the circuit, including when every lamp is dark.
+`lighting_card.py --shots ROOT` exercises all three door handles, the
+selector, the breaker and a simulated short in a parked disposable trial.
+
+In the fixed 1296 × 759 test view, add `--spill` to capture three
+frames each with the door open and selector OFF, during the AUTO
+interval, and after expiry. Run `python tools/sr20g6/wing_lights.py
+CARD_FOLDER` against the result. It checks both sides of each
+exposure, the camera, clock and image hashes. The strip and pavement
+each need visible contrast against a nearby background relative to
+both dark states. The minimum increases of 30 and 5 on an 8-bit scale
+are image regression checks only.
+
+The downward lights use explicit [OBJ8 hide conditions](https://developer.x-plane.com/?article=obj8-file-format-specification)
+on loss of electrical control or removal of the ground light request.
+The recognition strip has its own material and brightness control.
+
 ## Standby attitude module
 
-The MD302-type module on the left bolster is modelled on its own
-(`crates/sr20g6-core/src/md302.rs`, adapter `plugins/sr20g6-field/src/standby`):
+The MD302-type module on the left bolster has two power feeds and a
+separate battery. See [Mid-Continent guide 9017846](https://assets.mcico.com/assets/products/PilotsGuides/MD302_pg.pdf)
+and the [knob instructions](avionics.md#using-the-standby-instrument-in-138).
+The model is in `crates/sr20g6-core/src/md302.rs` with its simulator
+adapter in `plugins/sr20g6-field/src/standby`.
 
 * **Power.** STDBY ATTD A (ESS BUS 1) and STDBY ATTD B (MAIN BUS 1)
   through diodes, POH 7-19 and 7-20. Either feed runs it.
@@ -257,22 +396,27 @@ The MD302-type module on the left bolster is modelled on its own
   estimate) it counts 60 seconds down and switches off unless the pilot
   keeps it on (p. 32): `standby_keep_on`, or `standby_power_off` to stop
   at once (p. 28).
-* **What it shows.** While running, X-Plane's standby attitude,
-  altimeter and airspeed work. Dark, starting or failed, the plugin holds
-  `rel_ss_ahz`, `rel_ss_alt` and `rel_ss_asi` failed, so the instrument
-  flags them. Its own failure is `standby_fail`.
-* **Independence.** It reads nothing from the Garmin units: ADC, AHRS,
-  PFD, GIA and ADAHRS breaker failures leave it running (plugin test
-  `standby::tests`). Its barometric setting is X-Plane's separate standby
-  setting (`barometer_stby_*`, and STANDBY BARO in the Systems window).
-  The POH's automatic sync to the Garmin setting is the window's SYNC
-  button, not automatic.
+* **What it shows.** On the 1.38 trial the `SR20_MD302` device draws
+  attitude, indicated airspeed, altitude and vertical trend. Its drawing
+  follows the module's own power state. The training fault `standby_fail`
+  places a red cross over each pane. Dark, starting or failed, the plugin
+  holds `rel_ss_ahz`, `rel_ss_alt` and `rel_ss_asi` failed. The simulator
+  continues to supply the sensor data. This does not model separate pipe
+  dynamics or a real inertial alignment.
+* **Pressure.** The live primary setting feeds X-Plane's standby setting
+  when the PFD comes online and when primary BARO changes (POH 7-21).
+  The standby setting remains adjustable in between. The original
+  Systems window controls remain available. Loss of primary power or
+  Garmin equipment does not by itself switch the MD302 off.
 
-X-Plane's standby instruments also follow X-Plane's own bus power (the
-conversion puts them on ESS and MAIN 1). With every aircraft source off
-X-Plane is expected to darken them even while the module's battery would
-still run it (not tried in the simulator); the battery case is tested
-with both STDBY ATTD breakers out and the aircraft batteries on.
+On the 1.37G reference, switching off all aircraft power left both native
+panes black even when the standby model reported that it was running.
+The native surfaces remain a fallback if device registration fails in 1.38.
+Verify `standby_device`, advancing `standby_draws` and the captured glass
+before crediting the powered display. Run `standby_card.py --shots ROOT`
+on the ground and `standby_card.py --air --shots ROOT` after a paused
+6,000 ft `trial.py --wb-route` cruise. Supply the trial ACF and version,
+port and fresh output directory for each card.
 
 ## Alerts
 
@@ -307,15 +451,14 @@ subset of the Perspective+ alerts. The [CAS window](cas.md) is separate.
 The structure and the set points come from the handbooks. These numbers
 do not, because neither source gives them:
 
-* **Load currents.** The AMM has no load table. It gives one total: in
-  its volt and amp meter test, BAT 1 with the avionics on discharges at
-  no more than 10 A and every bus reads 24 to 28 V. The standing loads
-  are sized to give about 8.7 A there, for example a display 1.0 A and
-  an integrated avionics unit 0.55 A. The larger loads stay estimates:
-  pitot heat 5 A, landing lights 4 A, fuel pump 3 A, flap motor 6.5 A
-  while moving, strobes 2 A, cabin fan 3.2 A a step, air conditioning
-  14 A. Electronics hold their power as the voltage moves. Motors,
-  heaters and coils act as resistors.
+* **Load currents.** The AMM 24-30 meter test calls for 0 to 10 A of
+  discharge and 24 to 28 V on BAT 1 with avionics on. The trial draws
+  about 9.6 A with the headliner lights off in the unit test.
+  See the [avionics load assumptions](#avionics-load-assumptions).
+  Other estimates include pitot heat 5 A, landing lights 4 A, NAV 1 A, fuel
+  pump 3 A, flap motor 6.5 A while moving, strobes 2 A, cabin fan
+  3.2 A a step and air conditioning 14 A at 28 V. Electronics hold
+  power between 18 and 32 V. Motors, heaters and coils act as resistors.
 * **Alternator output against RPM.** Both alternators are belt driven.
   ALT 1 begins output at 450 RPM and ALT 2 at 600 RPM, and they reach
   their ratings near 1,950 and 2,600 RPM. These speeds are estimates.
@@ -329,19 +472,9 @@ do not, because neither source gives them:
   24.5 V caution with the avionics on. AMM 5-30 lists only the two
   alternator cautions in that state. The minutes shown assume the
   present load continues.
-* **BAT 2 endurance.** POH 3-13 (engine fire in flight, ALT 1, ALT 2 and
-  BAT 1 off) says BAT 2 keeps the PFD running for about 30 minutes. A
-  new 7 Ah battery at the modelled 2.9 A essential load lasts about 80
-  minutes. The two cannot both be measurements of the same battery:
-  emptying 7 Ah in 30 minutes takes 14 A, or about 10 A allowing for the
-  capacity lost at that rate, on ESS BUS 1 alone. That is the AMM's whole-aircraft
-  ceiling for BAT 1 with every avionics load on (AMM 24, meter test).
-  Even an end-of-life battery (the AMM's serviceable limit for BAT 1 is
-  80 to 85 % of rated capacity, 24-30 capacity check) keeps the model
-  above 60 minutes. The POH figure reads as the certification minimum of
-  30 minutes of essential power after a generating-system failure (the
-  old 14 CFR 23.1353(h) wording), not a test result. The model keeps the
-  physical estimate. Plan on 30 minutes.
+* **BAT 2 endurance.** The 1.38 trial uses a [load-dependent fit](#bat-2-calibration-in-138)
+  to the POH's approximate PFD time. The installed reserve, electrical
+  loads and recharge behavior still need independent measurements.
 * **Relay and contactor coils**, the starter's resistance and the ground
   cart's 28 V stiffness.
 * **Standby module battery.** 60 minutes is the maker's minimum. The
@@ -365,12 +498,137 @@ Limits of the X-Plane side:
 
 * X-Plane's generator loads the engine. With an alternator held failed
   the idle speed rises by about 100 RPM.
-* A unit with no X-Plane failure flag keeps working when its breaker is
-  out (the six load-only breakers listed above).
+* The five circuits listed above have no simulator equipment failure to
+  trigger when pulled.
 * The radio receiver gate and the avionics load estimate from 1.19 still
   read X-Plane's own bus voltages.
 * A hitch longer than one second hands X-Plane's failure flags back for
   that frame, so a failed item can flicker on once.
+
+### Avionics load assumptions
+
+The trial represents a dual-ADAHRS G6 with GIA 63W navigators and
+an external position source for the transponder. Equipment options
+vary. See [POH section 7](https://atlasaviation.com/wp-content/uploads/2025/09/Cirrus-SR-20-G6-POH.pdf#page=296)
+and the [Perspective+ system description](https://static.garmincdn.com/pumac/190-02183-03_a.pdf#page=21).
+These budgets combine documented ratings with estimates. The installed
+aircraft's currents have not been measured.
+
+| Branch | Modeled power per unit | Basis |
+|---|---:|---|
+| GPS NAV GIA 1 and 2 | 27.5 W | [GIA 63W §1.4.10](https://static.garmin.com/pumac/GIA63_GIA63W_InstallationManual.pdf#page=16), P605 without superflags |
+| COM 1 and 2 | 8.25 W receive, 118.25 W transmit | P601 budget at 27.5 V in the same table, also [Garmin Table 2-1](https://static.garmin.com/pumac/190-00716-N1_01.pdf#page=43) |
+| ADAHRS 1 and 2 | 10.45 W | [GSU 75 installation manual](https://www.scribd.com/document/741231810/GSU-75-ADAHRS), including GMU 44 |
+| XPONDER | 10.08 W | [GTX 345 Table 2-1](https://static.garmin.com/pumac/190-00734-11_08.pdf#page=28), typical with external GPS |
+| AUDIO PANEL | 11.2 W | [GMA 350c Table 1-4](https://fccid.io/m/2614887de054769d8a2404ee41f9fade5f10c7ec28e9e9db72651379cf41b16f.pdf#page=16), typical |
+| ENGINE INSTR | 5.6 W | Estimate within [GEA 71](https://static.garmin.com/pumac/GEA71_InstallationManual.pdf#page=10) base and full loads |
+| STDBY ATTD | 6 W total | [MD302 guide Rev K](https://assets.mcico.com/assets/products/PilotsGuides/MD302_pg.pdf#page=43), nominal |
+| PFD and MFD | 21.84 W each, 28.56 W at or below −15 °C | Estimate for the 12-inch option using other display sizes |
+
+The two modeled display faces measure 12.07–12.10 inches diagonally.
+The [G6 equipment list](https://atlasaviation.com/wp-content/uploads/2025/09/Cirrus-SR-20-G6-POH.pdf#page=296)
+offers the GDU 1250A at this size. The matching electrical load sheet
+was unavailable. Garmin's installation data for another aircraft give
+0.70 and 0.90 A for the [10-inch GDU 1050A](https://static.garmin.com/pumac/190-00716-N1_01.pdf#page=43)
+and 0.90 and 1.20 A for the [15-inch GDU 1550](https://static.garmin.com/pumac/190-00716-N1_01.pdf#page=44)
+in warm and cold air. Linear interpolation in nominal diagonal gives
+0.78 and 1.02 A at an assumed 28 V. This approximates the electrical
+budget, including a cold display load for the entire cold test. There
+is no sensor for the temperature of the display itself. Either feed
+can carry the entire load, and the two feeds never double it.
+
+The plugin reads `sim/atc/com1_tx` and `com2_tx` when present. Otherwise
+it assumes receive. It never keys the radio. The host test supplies
+synthetic transmitter states and checks the two breaker currents separately.
+
+### Starter recovery in 1.39 AE
+
+On BAT 1 the [observed charge response](../../docs/sr20g6/systems-1.39.md#bat-1-current-after-starting)
+changes the current the battery can accept in the DC network. All
+ammeter, bus and caution calculations still use the solved currents.
+The same state of charge supplies energy on the next discharge.
+
+* Count starter current up to the discharge actually supplied by BAT 1.
+  Normalize 300 A·s to one start. A smaller contribution, including a
+  start assisted by an external supply, produces a proportionally smaller
+  response. Consecutive starts cannot raise the slow term above 2 A.
+* The first positive current assigns the corresponding fraction of recent
+  draw to a short recovery term. At 0.14 Ah it contributes 8 A initially.
+  It decays with a 24-second time constant. The 2 A term decays with a
+  1,400-second time constant. Other recent discharge retains the earlier
+  response. On BAT 2 both starter contributions stay zero.
+* Each time step scales both decays by the fraction of requested current
+  actually delivered. With no current there is no charge recovery.
+  The 25 A acceptance limit and 95% charge efficiency still apply. Stored
+  charge cannot exceed 100%. The residual float current then supplies no
+  additional stored energy. Heat loss and battery aging are unmodeled.
+
+In a hidden trial use [start_card.py](start_card.py) with `--warmup
+--measure-charge`. Repeat separately with `--warm-restart` and optionally
+`--hot-hold`. The ammeter check integrates simulated current and compares
+it with the change in charge. It reports the first two minutes, including
+the final idle for short runs. Keep these readings separate from the
+cold-start recorder population.
+
+Use [main_battery.py](main_battery.py) only on a fresh disposable 1.39
+run. Supply the standard session deadline, aircraft and output arguments.
+The `--preview` option exercises the load switches, backup and simulated
+cart without waiting for exhaustion. A full run checks the time bracket
+of the relay release, the three native buses, both display feeds, the
+separate essential supply and a subsequent recharge. This load case is a
+simulator stress test. It has no target aircraft endurance.
+
+### BAT 2 calibration in 1.38
+
+The [SR20 G6 POH, 3-13](https://atlasaviation.com/wp-content/uploads/2025/09/Cirrus-SR-20-G6-POH.pdf#page=69)
+gives approximately 30 minutes for the PFD on BAT 2 in the cabin-fire
+discussion. It does not specify the test load, initial temperature or an
+installed discharge curve. [Section 7-46](https://atlasaviation.com/wp-content/uploads/2025/09/Cirrus-SR-20-G6-POH.pdf#page=272)
+describes two series-connected 12 V, 7 Ah batteries. The series pair has
+24 V nominal and the same 7 Ah rating.
+
+The [Cirrus replacement part listing](https://www.aircraftspruce.ca/catalog/appages/cirrusacidbattery_08-19186.php)
+identifies the NP7 family. The simulator uses the constant-current points in
+[EnerSys Table 3](https://www.enersys.com/493c0d/globalassets/documents/product-documentation/genesis/np/emea/us-np-am-003-genesis-np--datasafe-npx-application-manual-us-np-am-003-jan-11.pdf#page=8)
+to vary usable capacity with discharge current. A bench curve alone gives
+about 70 minutes with the revised essential loads. The earlier 1.37G
+model with its own loads sustained the PFD for about 78 minutes.
+
+**Calibration assumption.** For the simulated emergency reserve, 1.38 uses
+43.5% of the modeled charge range on both discharge and recharge. The
+factor fits the approximate time in the handbook. It is an assumption
+about the training scenario, with no measured capacity or aging result
+for this airframe. It also affects recovery from partial discharge.
+The model integrates current as loads and voltage change. Resistance
+rises in the final 10% to give 19.19 V at 4.2 A, near the 12-cell
+endpoint in Table 3. At zero service charge the simulation stops
+supplying energy. The resting pair still shows 22.8 V within the
+range of [Figure 6](https://www.enersys.com/493c0d/globalassets/documents/product-documentation/genesis/np/emea/us-np-am-003-genesis-np--datasafe-npx-application-manual-us-np-am-003-jan-11.pdf#page=9).
+An energized essential bus can recharge it. The energy boundary is a
+modeling assumption. The manufacturer gives discharge endpoints,
+not aircraft relay thresholds. There is no timed cutoff.
+
+`bat2_charge_pct` describes remaining simulated service charge.
+`bat2_wh` retains the original nominal scale of 168 Wh at 100% for
+compatibility. Multiplying that nominal value by the remaining percentage
+does not give usable energy. The displayed minutes project the present
+power draw at the midpoint of the remaining charge. Transmitting, a
+breaker opening or another supply coming online changes the projection.
+
+The compiled plugin produced these one-second measurement brackets in
+the host tests. Timing begins at the first recorded sample after isolation.
+These tests measure the electrical feed. Only X-Plane can confirm what
+appears on the display.
+
+| Host case | Initial draw | First estimate | Last powered V | PFD feed lost after |
+|---|---:|---:|---:|---:|
+| Reference essential loads | 3.57 A | 30.29 min | 18.97 | 1,827–1,828 s |
+| −20 °C, extra display load | 3.84 A | 27.15 min | 18.57 | 1,638–1,639 s |
+| COM 1 and GIA 1 disconnected | 2.11 A | 60.41 min | 20.72 | 3,688–3,689 s |
+
+The cold case changes the electrical load. The model has no independently
+calibrated cold battery chemistry. Use these numbers only for simulator
+comparisons.
 
 ## Checks
 
@@ -480,6 +738,52 @@ Trial 1.24 build, one shared session, five cards, all passed:
 * `breaker_shot.py` pictured the 3-D panel, its 47 click regions, and
   three caps pulled by their commands.
 
-Not yet checked in the simulator: a full aircraft battery discharge,
-fuse blowing, the ESS diode short, ALT 1 overvoltage, the 27 V
-condition on the ALT 1 caution, and behaviour in flight.
+Subsequent simulator sessions covered [a convenience fuse and repair](../../docs/sr20g6/results-1.38.md#electrical-continuity),
+[the ALT 1 voltage condition](../../docs/sr20g6/results-1.38.md#alternator-warning-with-and-without-the-engine),
+[BAT 2 exhaustion](../../docs/sr20g6/results-1.38.md#bat-2-endurance-in-x-plane)
+and [ALT 1 overvoltage, loss of both alternators and a shorted diode in
+cruise](../../docs/sr20g6/results-1.38.md#electrical-faults-in-cruise-on-h).
+The main-battery relay and the BAT 2 service limit are distinct endpoints.
+
+### Automatic standby shutdown in the simulator
+
+For a separate 1.38 trial, run `breaker_card.py --standby-close`
+with the same `--xplane`, `--acf`, `--version`, `--port` and `--out`
+arguments as for the 47-breaker exercise. This shorter check skips
+the panel sweep. It moves the camera to the standby glass before
+removing both feeds, selects KEEP ON and temporarily reduces
+internal capacity from 60 minutes to one. It records the countdown,
+battery discharge and automatic shutoff. Charge must fall while
+both feeds remain disconnected. Both panes must go dark at zero.
+After restoring capacity and aircraft power, it checks startup,
+failure indications and recovery. It restores the original camera
+and click-target setting.
+
+Seven views are required. The [image checks](standby_card.py)
+measure the two panes, the battery icon and both failure crosses.
+Use the ordinary standby card for a manual OFF through the menu.
+The shortened test cannot measure actual endurance.
+
+## Cabin air in 1.38T
+
+The [environmental panel](avionics.md#cabin-panel-in-138t) reads
+the controller on Main 1, the blower and compressor clutch on
+A/C 2 and the condenser on A/C 1. The Field network budgets
+0.1 A for the controller, 3.2 A per blower step, 3 A for the clutch
+and 11 A for the condenser at 28 V. The electrical solver treats
+these as resistive loads. The values are estimates.
+
+The trial treats the clutch and condenser as a coupled load. Loss
+of either feed or a simulator HVAC failure inhibits both cooling
+loads. The blower has its own feed and requires a working controller.
+The original X-Plane HVAC failure groups all four breakers. Its
+common failure indication cannot distinguish the lost circuit.
+Use the Field breaker currents and blower indication for this check.
+The aircraft continues to use its native fan and A/C actuators.
+
+Under `sr20g6/field/`, inspect `cabin_controller`, `cabin_blower`,
+`cabin_ac`, `cabin_recirc_available`, `cabin_recirc`, `hot_air_ratio`,
+`cabin_floor_open` and `cabin_defrost_open`. The `cabin_outlet` number runs
+from 0 for panel through 1 for panel and feet, 2 for all three and
+3 for windshield. The six `vent_*_lamp` values contain the dimmed
+lamp levels. All are read-only.

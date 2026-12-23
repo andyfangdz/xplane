@@ -12,19 +12,19 @@ of this aircraft. The data and controls are specific to the SR20 G6.
 On the MFD press **ENGINE → FUEL-W&B → W&B**. To skip fuel entry, use
 **Plugins → SR20 G6 → Show or hide MFD weight and balance** from the
 map or ENGINE page. That action is also available as
-`sr20g6/field/weight_balance`. The native X1000 page underneath stays
-selected and resumes when the calculator closes.
+`sr20g6/field/weight_balance`. In 1.39 confirmation returns to NAV from
+ENGINE. Canceling returns to the previous page.
 
 1. Push the FMS knob to turn on the cursor. On the center console, select
    **FMS** before using the keypad. Radio and transponder modes retain their
    normal key assignments.
-2. Turn the outer ring to select Pilot, Copilot, Pass M, Pass L, Pass R,
-   Baggage or Fuel Reserves. The last position wraps back to Pilot.
-3. Turn the inner ring or type the value. Enter weights in pounds and
-   reserves in US gallons. The keypad accepts tenths of a gallon. The
-   display shows reserve weight alongside volume. **ENT** accepts a field.
-   **CLR** cancels the current edit. Press **ENT** before changing fields or
-   leaving the cursor, as either action discards an unaccepted value.
+2. The first field is Taxi Fuel. The outer ring advances to Fuel Reserves,
+   Pilot, Copilot, Pass M, Pass L, Pass R and Baggage, then wraps to Taxi Fuel.
+3. Turn the inner ring or type whole pounds on the keypad. Taxi fuel and
+   reserves also show the volume to the nearest tenth of a US gallon.
+   For example, enter 63 for 10.5 gal of reserves. **ENT** accepts the weight
+   and advances to the next field. **CLR** restores the previous value.
+   Moving the outer ring or leaving the cursor discards any unfinished edit.
    Push the knob to exit the cursor.
 4. Select **GRAPH → ZOOM** for a larger graph and the plotted
    weights and stations to the nearest pound and hundredth of an inch.
@@ -102,15 +102,20 @@ moment on page 6-4 agree with the installed 154.9-inch station. The chart
 heading gives 153.8 inches. We use the tabulated moments and aircraft arm.
 
 Zero-fuel weight includes the entered load. Ramp weight uses the initial
-fuel. Takeoff weight subtracts the published 9 lb start and taxi allowance,
-limited by available fuel. Current weight uses the remaining totalized
-fuel. A fuel proposal previews its effect before confirmation. Opening the
-page, editing occupants or changing reserves leaves the totalizer running.
-Confirming an explicit fuel edit initializes the totalizer and clears used
-fuel. No calculator operation writes simulator payload, CG or tank masses.
+fuel. Takeoff weight subtracts the entered taxi fuel, limited to the fuel
+available. The initial 9 lb allowance comes from the aircraft handbook.
+The SR20 trainer used zero in the example aircraft. Current weight uses
+initial fuel less the amount already counted. The same rule applies when
+previewing Tabs or Full. **CONFIRM** writes the new initial figure and
+preserves fuel used. No calculator operation writes simulator payload,
+CG or tank masses. The MAC field uses the unrounded current station,
+subtracts 133.1 in and divides by 47.7 in to express the result as a
+percentage of [mean aerodynamic chord](https://bluetailaviation.com/wp-content/uploads/2023/06/Pilots-Operating-Handbook_SR20.pdf#page=193).
+
 If you refuel in X-Plane, check the totalizer against the new tank contents
-and update it through **FUEL**. A discrepancy carries through to the
-calculated weights and CG.
+and account for fuel already used. An initial entry of 26 gal with 1 gal
+counted indicates 25 gal remaining. The initial value is limited to 56 gal.
+Any discrepancy carries through to the calculated weights and CG.
 
 ## Reading the diagram
 
@@ -135,14 +140,15 @@ burns the aircraft gets lighter and the CG moves forward, so the trace
 runs down and left. It continues beyond the predicted landing to zero
 usable fuel. Its upper end is the heavier of takeoff and current weight.
 Current can exceed planned takeoff when the totalizer has recorded less
-than the 9 lb taxi allowance, including on an airborne simulator start.
+than the selected taxi allowance, including on an airborne simulator start.
 The static ramp total does not extend the flight trace.
 
 The [weight limits](https://atlasaviation.com/wp-content/uploads/2025/09/Cirrus-SR-20-G6-POH.pdf#page=34)
 specify 3,150 lb for takeoff and landing. There is no separate published
 maximum zero-fuel or ramp weight in this G6 table. The planner flags
-zero-fuel weight above 3,150 lb and ramp weight above 3,159 lb as infeasible
-with the assumed taxi burn. No SR22 maximum zero-fuel line or TKS field
+zero-fuel weight above 3,150 lb and keeps a planning reminder at 3,159 lb
+ramp, based on the standard 9 lb allowance. Check the separate takeoff
+weight whenever changing the taxi entry. No SR22 maximum zero-fuel line or TKS field
 is shown.
 
 ## Landing estimates
@@ -154,6 +160,12 @@ great-circle distances between subsequent flight-plan fixes. Direct-To
 is supported. Ambiguous routes, an unresolved fix, suspended sequencing
 and separate approach plans can suppress estimates. Wind or groundspeed
 changes on future legs and procedure turn geometry are unmodeled.
+
+With [GPS position unavailable](eis.md#gps-failures), even a moving
+active-leg distance cannot validate the forecast. The 1.39 trial
+withdraws the landing point and estimated excess, retains the pilot's
+reserve and keeps current weight available with a healthy totalizer.
+Restoring one practice receiver permits recalculation on a valid route.
 
 Estimated landing fuel is totalized fuel less current fuel flow times
 estimated hours to the destination. The page adds that signed fuel weight
@@ -230,3 +242,30 @@ The local record for Field Edition 1.15 on Windows is
   continued to use the pilot's fuel entry.
 * `engine` covers the engine page, ASSIST, DCLTR, fuel controls and native
   display comparison. `state` covers pause, resume, disable and re-enable.
+
+## Checking the rendered diagram
+
+The [offline reviewer](wb_pixels.py) takes the three capture
+directories from the standard 1,296 × 759 popup test. It needs
+Pillow. Keep the PNGs at the captured resolution with their
+original evidence files.
+
+```powershell
+python tools/sr20g6/wb_pixels.py "$run/0005-balance" "$run/0006-keypad" "$run/0008-destination"
+```
+
+Each PNG must match its saved SHA-256. The reviewer recalculates
+the six plans from station moments and live totalizer readings.
+For the two Direct-To captures it calculates landing fuel from
+distance, groundspeed and fuel flow. It uses the visible axis
+endpoints to locate the five white edges, the burn path and the
+markers. The 350 lb baggage exercise changes the horizontal
+scale. Zoom changes the vertical scale.
+
+The result reports the longest distance from a probe to a pixel
+of the expected color. That is a coverage check. A wide line,
+a nearby symbol and the marker outlines can all cover neighboring
+pixels. Use the computed numbers and visual review to check
+labels, rounding, symbol overlap and the actual warning text.
+A green landing marker and amber fuel shortfall can coexist when
+the landing load stays within the envelope.

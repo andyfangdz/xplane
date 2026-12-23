@@ -1,9 +1,97 @@
-# Exterior model
+# Airframe and cabin geometry
 
 This is a local X-Plane conversion for simulation. `geometry.py` reads the staged
 `objects/SR22_exterior.obj` and its stock paint. It checks both SHA-256 hashes
 before applying the draw ranges and UV coordinates for this export. Keep the
 generated aircraft private. The source tree contains no Laminar geometry.
+
+## Seat references
+
+X-Plane places a VR seat at a preset head position relative to the default CG
+unless the aircraft supplies a fixed reference. The conversion moves the CG
+aft from 0.0500 to 0.18167 ft and retains the cabin object mounts. Leaving
+the old VR coordinates relative to the new CG therefore moves every seat
+40.13 mm aft inside the cabin.
+
+The package writes `REF_POINT_ACF 0.000000 0.015240` using the donor's
+vertical and longitudinal CG in meters, as described in the
+[X-Plane 12 VR configuration specification](https://developer.x-plane.com/article/aircraft-vr-configuration-_vrconfig-txt-file-format-specification/).
+This keeps all four teleport boxes and head positions anchored to the cabin.
+The builder also removes commas between numeric fields in the box definitions.
+`tests/test_seats.py` checks the positions, orientations and object mounts.
+These checks cannot establish headset comfort or physical controller reach.
+
+## Checking what a click reaches
+
+`tests/test_click_rays.py` casts rays from the desktop pilot viewpoint and
+the first VR seat. The test reads the built cockpit object, follows nested
+rotations, translations and visibility for this donor, and checks the closest
+active triangle on the ray. Following the
+[OBJ8 manipulator specification](https://developer.x-plane.com/article/obj8-file-format-specification/),
+an `ATTR_manip_none` surface lets the ray pass through. An
+`ATTR_manip_noop` surface blocks a control behind it. The test includes
+invisible click surfaces and checks both triangle orientations.
+
+The 27 combinations put the stick at center and both limits on each axis,
+and the throttle at idle, 55% and full. For each combination the test covers
+47 breaker centers, the three cabin light positions, fuel release, alternate
+static, TO/GA and both sets of five trim and disconnect buttons. At the
+standby instrument it also checks 16 directions each on the push button and
+rotary grip. A ray through the center of the annular grip must hit the button.
+That gives 3,466 individual checks. This tests aiming at specific points on
+the manipulators. Cursor resolution, wheel direction, visual obstruction by
+other objects, and the feel of selecting the controls in VR need separate
+checks in the simulator.
+
+## Side yokes in 1.38
+
+Both grips use X-Plane's linked control inputs, including the
+[reversible trim center](https://developer.x-plane.com/article/types-of-flight-control-trim/).
+The [G6 handbook](https://atlasaviation.com/wp-content/uploads/2025/09/Cirrus-SR-20-G6-POH.pdf#page=233)
+describes the takeoff index on the sliding tube and the
+[roll index on the turning shaft](https://atlasaviation.com/wp-content/uploads/2025/09/Cirrus-SR-20-G6-POH.pdf#page=235).
+The [SR20 maintenance manual](https://www.scribd.com/document/600081303/AMM-RA1),
+figures 27-10-2 and 27-10-3, shows the approximate 45° neutral angle,
+the yoke button arrangement and the roll index. The red face button
+disconnects the AP. The push-to-talk switch is on the far side of the grip.
+
+| Quantity | Earlier pilot / copilot | 1.38 pilot / copilot |
+| --- | ---: | ---: |
+| Neutral angle from vertical, inward | 32.5° / 40.8° | 45.0° / 45.0° |
+| End-to-end roll rotation | 75° / 60° | 90° / 90° |
+| End-to-end fore-aft translation | 64.6 / 64.7 mm | 150 / 150 mm |
+
+The neutral-angle check uses the line from the pivot to the centroid of
+the upper grip vertices. The two exported meshes have different local
+orientations. The travel estimates are from the
+[RealSimGear Cirrus control loader](https://realsimgear.com/blogs/news/realsimgear-launches-cirrus-side-stick-yoke).
+They are a secondary source. No particular G6 or physical controller was
+measured. These are **animation** changes. Neither the simulator's control
+stops nor the physical stick configuration changes.
+
+The two interior objects and the selectable regions share the same keys.
+The forward ends of the tubes extend another 65 mm inside the panel to
+stay engaged at full aft. The trim scales retain their printed dimensions.
+The T.O. midpoint sits against the bolster tab at the simulator's takeoff
+trim setting of zero. The scale and cover travel with the handgrip. The
+new fine white index turns with the shaft and stays under the fixed scale.
+
+The modeled gap between the forward edge of the cover and the aft edge of
+the tab is about 80 mm at center. Figure 27-30-3 gives 68.8 ±12.7 mm
+at the rigging neutral, with a separate 12.7 ±2.5 mm offset to the center
+of the T.O. range. The animation preserves takeoff alignment at simulator
+zero. It does not distinguish a separate mechanical rigging position.
+
+The old invisible grip extended above the trim hat. From some views a
+click on the painted button selected the drag surface or another sector.
+`grips.py` ends the drag area below the switches and places the four
+sectors parallel to the hat. `tests/test_grips.py` verifies the visible
+meshes and asks which triangle the cursor reaches first. It checks the
+five controls on each grip at five spots apiece, for five roll positions,
+three pitch positions and both pilot viewpoints. It separately checks
+60 rays into the drag areas. The capsule and rim positions are measured
+on this donor. Screen resolution, views outside this set, and actual mouse
+or VR input in X-Plane still matter.
 
 ## Dimensions
 

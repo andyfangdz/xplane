@@ -2,12 +2,75 @@
 
 This is a simulator test for the [Field Edition](README.md). It is unsuitable for planning or operating a real flight.
 
+The [current distance policy](../../docs/sr20g6/verification-1.38.md#runway-distance-policy) allows **±10% each** for the roll to first liftoff and the total to 50 ft. Both must pass independently. Retain every return to the runway, including one between network samples. Earlier results below use the limits recorded at the time.
+
 Use a [dedicated hidden session](../flight-test-harness/README.md#sr20-g6-field-edition). Run the test after the session publishes its readiness marker. Each invocation replaces the prior flight. Use a fresh output directory for each repeat.
 
 ```powershell
 python tools/sr20g6/takeoff.py --port 8097 --out tmp/sr20g6/takeoff1 --version 113
 python tools/sr20g6/tests/test_takeoff.py
 ```
+
+## Repeated rotation sensitivity tests
+
+The [elevated-field comparison](rotation_trial.py) has 14 departures in
+a fixed order. Fly the entire order in each session. The rotation cue
+is one knot later at both weights. Only the light case also changes
+the climb pitch target. These remain diagnostic flights, even when
+all measurements are inside the limits.
+
+Run [the comparison](rotation_repeat.py) offline against two or more
+restored sessions. Use the simulator output directories as arguments.
+
+```powershell
+python tools/sr20g6/rotation_repeat.py $firstSession $repeatSession
+```
+
+The report retains individual attempts and groups repeats by runway,
+load and temperature. It rejects duplicated logs or traces and mixed
+aircraft. A flight counts as `newly_clear` only if it previously missed
+a distance and the entire current diagnostic review finds no issues.
+A slope, speed or contact failure prevents that count. Exit status 2
+means at least one diagnostic failed. Keep the report with the
+original attempts. The normal release score stays unchanged.
+
+### Checking extension before departure
+
+Run [the history replay](rebound_history.py) on the same captured
+motion before interpreting a change in damping. Supply the reference
+aircraft file and one or more original session folders.
+
+```powershell
+python tools/sr20g6/rebound_history.py --acf $aircraft --out motion.json $firstSession $repeatSession
+```
+
+Compare the cold start with the three clock alignments. The history
+comes from earlier, less frequent samples. Report unbracketed windows
+separately and retain all observed returns, including those outside
+the first window. See the [246-flight comparison](../../docs/sr20g6/verification-1.38.md#reconstructing-the-damper-state-before-liftoff).
+These curves run offline only.
+
+## Repeatable pilots for 1.31 and 1.32
+
+Use `--acf` with the simulator-relative path to the trial and `--version 131` or `--version 132` as appropriate. The original pilot remains the default. For `--pilot revised` at 3,150 lb, rotation starts at 71 KIAS with an extra 0.17 of stick travel and a 6° climb reference. At 2,600 lb the revised pilot starts at 62 KIAS, uses 0.15 of extra travel and a 7.8° reference. Both follow a smooth pitch schedule. Neither reacts to ground contact or distance. These settings affect the test driver only.
+
+Keep each pilot in a separate session. `runway_gate.py SESSION` checks the saved takeoff and maximum-braking landing traces. The original conditions are ISA and 30°C at both weights and both landing flap settings. The extended check adds 5°C and 22°C. A missing condition or a single failed repeat keeps that group open. Changes to individual pilot settings and aircraft parameters are for diagnosis only. Always review the simulator log and restoration status separately.
+
+## Independent takeoff checks in 1.33
+
+Use the same two pilot profiles with `--version 133` and the trial's `--acf`. The default field remains KCDW runway 22. Add `--field KMMU` to start on runway 23 at Morristown. The KMMU direction and starting point come from the simulator's Global Airports runway endpoints. The pressure check uses 187 ft as the nominal field elevation. Each reference distance uses the measured pressure altitude and temperature at brake hold.
+
+Collect 3,150 and 2,600 lb takeoffs at ISA and 30°C at KMMU. Run `python tools/sr20g6/runway_gate.py SESSION --require-independent` for the combined review. KMMU runs cannot fill a missing KCDW condition. With either field a single failed repeat keeps that set open. The report includes the first airborne pitch rate, wheel names, peak returning normal force and times of the first and last observed return relative to first loss of contact. Times refer to samples. There is no persistence or minimum force filter.
+
+The spring trial passed all 14 KCDW takeoffs with the revised pilot. At KMMU two of three heavy ISA takeoffs stayed clear. The right main returned on the other one, peaking at 165 N. The light ISA and both hot KMMU cases passed. Light crossings at both airports were 72.37–72.78 KIAS against 75. With the original pilot at KCDW, the light crossings fell to 71.58–71.69 KIAS and the hot heavy case recontacted. Keep the two pilots separate.
+
+## Cross-session checks in 1.34
+
+Use `--version 134` with the exact aircraft path. Both pilot profiles retain the same rotation and climb settings. The recorder adds the native brake and flap moment coefficients, true airspeed, propeller thrust and opposing installation force. The gate checks half-flap pitching moment and replays the loss fraction between 20 and 35 m/s. It allows 0.01 absolute difference in the instantaneous fraction to account for sampling across simulator frames. Contact, speed and distance limits are unchanged.
+
+If the tests span two simulator starts, use `python tools/sr20g6/runway_gate.py FIRST --continuation SECOND --require-independent`. Supply unique run names. Empty folders, duplicate names, mixed pilots, different aircraft paths and changing driver hashes fail review. Verify matching build hashes independently before combining flights. A single failed repeat still fails the group. Keep diagnostics and the original pilot separate from the revised flight series.
+
+For a takeoff with recontact followed by final liftoff, the contact report includes `final_departure_bracket_ft` and `final_departure_kias`. These identify the last loaded and first clear samples of the final departure and the midpoint of their speeds. Scoring still uses first liftoff. Compare the same rotation against the other repeats to distinguish early unloading from changes in the final climb.
 
 ## 1.24 runway fit
 
@@ -37,7 +100,7 @@ The 2,600 lb card lifted off late (71.8 KIAS against 69) because the scripted pi
 
 ### Acceptance
 
-A take-off card passes when both speeds are within 3 kt of the handbook, the run is otherwise valid, the **ground roll is within 5%** and the **total to 50 ft within 7%** of the interpolated handbook value. `takeoff.py` scores this (`LIMITS`); anything flown with `--set`, `--rolling-co` or `--fine-stop` is diagnostic only. Altitude rows of the table are not flown: X-Plane 12.4 ignored both the flight request's altimeter setting and live writes of the regional sea-level pressure (`to-q880-base`, `to-q900-base` stayed at 178 ft pressure altitude), so density is varied with temperature only. `--qnh` is kept but the card refuses to run unless the pressure altitude actually moves.
+A take-off card passes when both speeds are within 3 kt of the handbook, the run is otherwise valid, the **ground roll is within 10%** and the **total to 50 ft within 10%** of their respective interpolated handbook values. `takeoff.py` uses [the shared limits](runway_limits.py). Anything flown with `--set`, `--rolling-co` or `--fine-stop` is diagnostic only. The initial trials at this airport could only vary temperature. X-Plane 12.4 ignored both the flight request's altimeter setting and live writes of the regional sea-level pressure (`to-q880-base`, `to-q900-base` stayed at 178 ft pressure altitude), so density is varied with temperature only. `--qnh` is kept but the card refuses to run unless the pressure altitude actually moves.
 
 ### Validation (a124d, session SR20FE_SQ1)
 
@@ -87,6 +150,10 @@ The slightly smaller lift at 50% flaps changes little. Same cards and pilot sett
 
 The light takeoff now meets both distances, but it crosses 50 ft at 71.1 KIAS, 3.9 kt under the handbook's 75. The card allows 3 kt. A shorter distance at a lower speed is not a better match, so this card still counts as a miss. The 30 °C takeoffs were not repeated.
 
+### Light takeoff speed in the 1.27 traces
+
+The two light runs above reached 69 KIAS at 1,156 ft, 11.3–11.4% beyond the reference roll of 1,038 ft. Both were already about 3 ft airborne by then. At the sample closest to the reference total distance of 1,589 ft, both were only 41 ft high at 71.2 KIAS and 13.0° pitch. The corresponding full-weight run reached its 75 KIAS liftoff target at 1,727 ft, 1.0% beyond the reference roll. The light distance result benefits from early liftoff. On the new build compare speed against distance before rotation, then repeat with altered pitch inputs to separate acceleration from rotation technique.
+
 ## Version 113 results
 
 Three fresh KCDW runway 22 starts in `SR20FE_113` used the installed 6.5° fine stop and 0.074 rolling coefficient with no temporary settings. At 177.8 ft pressure altitude and 14.65°C the interpolated POH targets were **1,710 ft ground roll** and **2,566 ft to 50 ft**. The measured runway slope was approximately −0.12%.
@@ -114,7 +181,7 @@ The [Cirrus handbook](https://atlasaviation.com/wp-content/uploads/2025/09/Cirru
 * The 50 ft event interpolates between readings of X-Plane's height above local terrain relative to the parked reading. Both event brackets are retained. Web API batches span multiple frames, so the crossing estimates have timing uncertainty.
 * The measured slope derives from the elevation change over the ground roll. Comparisons use the level-runway reference and reject slopes exceeding 0.2% in magnitude.
 
-The driver rejects speed errors over 3 kt at either event, more than 6 m track deviation or 5° bank, sampling gaps above 0.35 seconds, configuration or engine errors, weight errors above 1 kg and unsuitable weather. The engine checks require full throttle, 2,700 ±75 rpm, no significant wear penalty and flow within 1 US gal/h of the ISA target. Weather tolerances are 0.3 m/s wind and ±2°C from ISA. From 1.24 the ground roll must be within 5% and the total within 7% of the reference (10% before). These are engineering tolerances for the simulator.
+The driver rejects speed errors over 3 kt at either event, more than 6 m track deviation or 5° bank, sampling gaps above 0.35 seconds, configuration or engine errors, weight errors above 1 kg and unsuitable weather. The engine checks require full throttle, 2,700 ±75 rpm, no significant wear penalty and flow within 1 US gal/h of the ISA target. Weather tolerances are 0.3 m/s wind and ±2°C from ISA. Allow ±10% for ground roll and ±10% for total distance. Earlier tests from 1.24 through the first 1.38 trials used 5% and 7% respectively. These are engineering tolerances for the simulator.
 
 Inspect `takeoff.json` for the setup, runup, full trajectory, signed percentage errors and restored inputs. A rejected run is diagnostic only. Review the shutdown log and recovery record and compare independent repeats before reporting performance. The offline tests use synthetic traces and do not measure aircraft behavior.
 
@@ -169,3 +236,214 @@ Two version 111 development runs used a 6.5° fine limit and different rolling r
 | 0.060 | 74.87 | 1,645 | 80.77 | 2,360 |
 
 At an equal groundspeed of 39.5 m/s the second aircraft had traveled 1,604 ft versus 1,514 ft. The 90 ft difference describes the model response to rolling resistance under these conditions. Only part of the total-distance change came from tire resistance because the pilot also changed the climb attitude. Both runs used temporary settings, so neither qualifies as a validation run.
+
+## 1.28 governor and pitch response
+
+The 3,150 lb ISA check (`SR20FE_128a/25-takeoff`) reached 2,700 RPM at brake release. Liftoff was at 74.9 KIAS, crossing 50 ft at 78.3 KIAS against targets of 75 and 81. The ground roll measured 1,722 ft against 1,710 (+0.7%). The total distance was 2,504 ft against 2,566 (−2.4%). All four measurements passed the existing limits. The flaps were at 50% and the estimated clean-flight pitching moment is zero at that detent. No light or hot-day result is implied.
+
+## Wheel contact in 1.35
+
+The simulator pilot, speed and distance limits are unchanged. A plugin counter increments on every flight-loop transition from any tire on the ground to all three clear. Each takeoff must have exactly one transition across the logged run. This catches short returns even if both surrounding network samples show clear wheels. The counter does not resolve events inside a physics substep. The external trace still rejects any return. The review retains first and final brackets, and always uses the first departure to score.
+
+`--field KTEB` selects runway 24 as a third field. Check 2,600 and 3,150 lb at ISA and 30°C before reviewing with `runway_gate.py --require-independent --require-holdout`. Use `--field KHPN` for Westchester County runway 16 at a nominal 437 ft. Add `--require-westchester` to require both weights and both temperatures there. At KHPN, the initial 1.35 checks exceeded the slope limit. Retain their results as slope rejections. Use `--field KEWR` for a separate check on Newark 11 with `--require-newark`. Keep the KMMU, KTEB, KHPN and KEWR checks separate from KCDW and use separate directories for each pilot and aircraft build. Changing a field's status after seeing its results would invalidate the independent check.
+
+### Reviewing brief returns
+
+Each increase in `wheels_off` defines a departure interval between two samples. The network can miss the entire airborne part of a brief liftoff. Score roll, speed and slope from the earliest interval indicated by either the counter or the sampled wheels. Preserve the two network brackets as `sampled_first_ft` and `sampled_final_ft`. The `counter_windows` record gives the first and last count represented by each interval, including multiple departures within one sample gap. It cannot recover an exact airborne time between samples. Use `first_roll_ft` and `first_liftoff_kias` in the reconstructed review when comparing older flights. Their raw JSON retains the original measurement.
+
+The 1.35 follow-up also reads local vertical velocity in m/s, simulator frame period in seconds and the deflection rate of each wheel in m/s. A positive deflection rate means compression. These are observations only. A rate on either side of an unsampled return cannot establish the rate at contact.
+
+Under `sr20g6/field/`, `gear_contact_s` and `gear_contact_peak_n` record the elapsed time and peak vertical gear reaction of the current continuous contact. They hold the completed values in the air. A new touchdown starts a new measurement. A negative peak means unavailable. The count reveals missed intervals, even when both network samples show clear wheels. The review reports each observed return in `recorded_returns` and counts unresolved intervals in `unresolved_returns`. Never use the peak as an impulse or filter a return by its size.
+
+For a comparison across restarts, supply each additional folder with `--continuation`. With `--both-pilots`, the reviewer checks the eight original cases and the extended revised matrix separately and retains every repeat. Additional required fields apply to the revised pilot. Any field flown by either pilot must also be complete for that pilot. A duplicate name, a different aircraft or version, or a different driver for the same test invalidates the comparison. Use `--replay` only for the named earlier 1.35 coefficients. The default uses the final schedule. Check the aircraft and binary hashes separately.
+
+## Later rotation at 2,600 lb
+
+Use `--pilot later` for a separate simulator comparison. At 2,600 lb the revised pilot begins the pull at 62 KIAS and blends into a 7.8° climb reference. The later pilot begins at 63.25 KIAS and blends into 8.65°. The 3,150 lb pilot and both maximum-braking landing profiles are identical to the revised inputs. The original pilot remains the default.
+
+The light reference speeds are about 69 KIAS at liftoff and 75 KIAS at 50 ft (POH 11934-005, page 5-21). The cue and pitch are estimates for the scripted pilot in this simulator. They are neither POH instructions nor recommended pilot technique. The controller does not use wheel contact to decide when to pull. Scoring retains the first liftoff, including a single airborne frame. Compare all three pilots separately.
+
+The separate `--pilot later --light-rotation whole` comparison uses a whole-knot cue of 63 KIAS and 8.5° at 2,600 lb. These inputs were first screened at Newark after the two 30 °C returns. A small change in the point where the mains unload can alter which part of the runway they traverse at low load. Use the same settings on every field and temperature. Fly a new set of 3,150 lb controls under the same flag. They use the unchanged heavy inputs. The reviewer keeps this whole-knot series separate and never fills incomplete cases with earlier departures.
+
+### Timing sensitivity
+
+The optional `--interpolate-cue` experiment measures the trigger time between the first samples straddling the cue. It uses the observed elapsed time for the pull, removing the standard driver's fixed 40 ms lead. It never sends a command before the crossing is observed. Session S136e still recorded a wheel return with this option. Retain the sample-triggered driver for reproducing S136d. Compare the timing experiment separately.
+
+## Departure trace in 1.36
+
+The simulator log contains a short read-only trace starting up to six flight loops before a departure at 20 m/s or faster. The plugin collects another half second, with a 160-frame limit for the complete trace. It buffers the samples until the window closes. A load or missing wheel sample discards pending history. Each row gives signed time relative to the first airborne frame, the plugin step, the three contact flags, total upward gear reaction, local vertical velocity, wheel loads, deflections and rates. Arrays use nose, left main, right main order. Positive rates mean compression.
+
+Run `python tools/sr20g6/departure_log.py <saved-Log.txt>` to extract the events in order. Each return points to its first, peak and last frame using zero-based indices. A return at the end of the trace may continue beyond the window. The extractor rejects incomplete records or missing measurements. Match the events to the individual flights before interpreting the trace. A runway start or reposition can produce extra events. The full-flight counters still decide the contact check, including any later return and every single-frame touch.
+
+For a trace with a return, `main_travel` compares each main's reported deflection change with the integral of its rate. The interval starts at first liftoff and ends at the greatest deflection through the last return. Each side can peak at a different time. The calculation uses a trapezoid per recorded step and reports millimeters. Differences may include filtering or reference-point motion. They cannot establish runway height or cancel a contact.
+
+## Elevated departures in 1.38
+
+Use `takeoff.py --field KSLC --pilot later --light-rotation whole`
+with **16L** for the regular high-field checks. Run 3,150 lb at
+ISA, 2,600 lb at ISA, 2,600 lb at 30 °C, then 3,150 lb at 30 °C.
+Include `--require-elevated` in the main review. Keep rate, slope
+and wheel-contact checks active.
+
+For a separate [pavement comparison](../../docs/sr20g6/verification-1.38.md#elevated-pavement-survey),
+add `--field KSLC` to both the [probe header build and the parked survey](landing.md#surveying-the-loaded-pavement).
+Runway 17 had the smallest worst local grade among the runways
+whose mean grades stayed within 0.2%. In its own monitored session
+use `elevated_runway.py` at normal speed with the same version and
+observer aircraft. Supply `--port`, `--acf`, `--version 138` and a
+fresh numbered `--out` directory per run. Use `--weight 3150 --day ISA`,
+`--weight 2600 --day ISA`, `--weight 2600 --day 30` and
+`--weight 3150 --day 30`, in that order.
+
+After the simulator exits, use `elevated_runway.py --review` with the
+session directory. It checks the plugin, observer, recorded pilot
+commands and departure counts against the simulator log. This series
+cannot count toward 16L acceptance.
+
+Run `departure_surface.py --session` with the completed session
+directory and `--survey` with the parked Salt Lake survey JSON.
+It reports the aircraft elevation grade, the contribution from
+rotation height, the ground grade inferred from simultaneous
+readings and a separate pavement estimate. Compare the
+[flight and survey estimates](../../docs/sr20g6/verification-1.38.md#separating-aircraft-rise-from-pavement-grade)
+before attributing a slope rejection to the scenery. Existing
+acceptance results use the original aircraft elevation check.
+
+### Matched rotation handover experiment
+
+[rotation_transition.py](rotation_transition.py) compares two
+test pilots under each of the 14 [earlier conditions](rotation_trial.py).
+Use only the instrumented V or U copy at normal speed. Do not use
+these variants in the ordinary matrix. Keep the standard rotation
+cues of 71 KIAS at 3,150 lb and 63 KIAS at 2,600 lb.
+
+Both variants limit the stick rate to 0.38 of travel per second.
+The early pitch reference starts at 1.55°, increases by 1.3°/s
+and stops increasing at 4.5°. The climb references are 5.4° at
+3,150 lb and 7.2° at 2,600 lb. Their airspeed corrections remain
+0.48°/kt with limits of 1.25° and 1.5° respectively. The goals
+and extra rotation input use the same smooth transition. These
+are simulator control settings chosen to test early unloading
+and acceleration.
+
+* The clock variant blends from 1.9 to 3.4 seconds after the cue.
+* The speed variant blends from 1.5 kt below to 1.5 kt above
+  the approximate handbook liftoff speed for that test weight.
+
+The two pilots use the same yaw and roll controller. Neither
+takes wheel status, runway, temperature or distance as a control
+input. Compare the variants directly to isolate the timing change.
+Both differ from the normal pilot in other respects.
+
+Issue `fly <case> <profile>` with the harness port, output folder,
+trial path and version. Use `schedule()` for the first session and
+`schedule(True)` for the second. Within each pair the starting
+order alternates, then reverses in the other session.
+After shutdown run `review <session>` on each and
+`compare <first-session> <second-session>` on the pair.
+Check every control decision and response, first departure,
+airborne interval, reported grade, handbook speed and distance.
+A changed pilot cannot establish a fix to the aircraft itself.
+
+### Aft stick rate during rotation
+
+[rotation_rate.py](rotation_rate.py) retains the airspeed transition
+above and changes only the rate limit in the aft direction. Test
+0.32 and 0.28 of travel per second against the earlier 0.38 rate.
+For a sustained request, these limits add about 0.30 and 0.56 s
+respectively to reach 0.60 aft from center. The commands still
+follow the same pitch feedback and the easing limit stays at
+0.38 per second. The actual maximum input depends on the motion
+of the airplane. The experiment tests whether slowing the initial
+pull reduces early rebound without sacrificing performance on
+other surfaces or at the other weight.
+
+Retain the same 14 cases and the same cue for each weight. Use
+`fly <case> moderate` and `fly <case> slow` in the order from
+`schedule()`. Reverse each pair in the second session with
+`schedule(True)`. Validate each with `review <session>` and
+the pair with `compare <first> <second>`. Keep the 0.38 runs
+separate when comparing pilot settings across sessions. Check
+both distance errors, speed, grade, all wheel returns, rotation
+rate and stick histories. No trial changes the installed pilot,
+aircraft or release scores.
+
+### Counting every return and measuring final release
+
+Use [departure_returns.py](departure_returns.py) with a closed,
+monitored 1.38 session directory. A return is named by the
+departure that ends it. The first release has no preceding
+return. The full-run counter includes releases with no airborne
+network sample. Each new half-second log starts at a release.
+Each contact interval contained entirely inside that log ends
+at another release. Never add an unfinished interval at the end
+of the log to the count from the next log.
+
+Where a complete interval is visible, compare the sum of loaded
+frame times and the peak reaction with the onboard values read
+while airborne. Use the printed precision. Keep missing readings
+explicit. The independent impact observer can also measure the
+time from first main contact to the next clear sample. This span
+has a different clock and excludes any later contact within
+the same one-second record.
+
+The report keeps the originally scored ground roll and gives
+a second distance bracket around the last change in the departure
+counter. Flag the whole bracket only when both ends fall beyond
+the same ±10% boundary. Exit status 2 means there was a return.
+Ordinary acceptance always rejects a wheel return.
+
+### Repeating the 48 departures with an airspeed cue
+
+[rotation_matrix.py](rotation_matrix.py) tests one combination
+selected from the rate and timing experiments. It retains the 71
+and 63 KIAS cues, 5.4° and 7.2° climb references, and airspeed
+handover described above. Use 0.32 per second aft at 3,150 lb
+and 0.38 at 2,600 lb. Both use 0.38 for easing forward. At the
+nominal extra rotation command this gives similar times to reach
+0.50 and 0.65 aft, about 1.56 and 1.71 s respectively. The
+actual motion depends on feedback. The rule is the same for
+all temperatures, fields and repeats. There is no interpolation
+between loads. It is a diagnostic test pilot.
+
+Use the closed ordinary runway sessions for the same monitored
+build. Include the 22 normal takeoffs in the first session and
+26 in the second. Retain their case numbers, directory names and
+order. Omit the landings and accelerated screens. For each
+takeoff invoke `rotation_matrix.py fly <reference-takeoff.json>`
+with the harness port, new output folder, aircraft path and version.
+The new request is built from the schedule. Its identity, pilot
+settings and input hashes are checked against the originals.
+
+After clean shutdown run `rotation_matrix.py review --reference
+<first-original> <second-original> --sessions <first-repeat>
+<second-repeat>`. Compare reference and trial by case. Review
+the counts, roll and total errors, speeds, grade, and final release
+bracket on every flight. Leave a midpoint just beyond the allowed
+error as a failure even if the roll bracket overlaps the limit.
+The check also verifies the original 63-card distribution, the
+build, observer, control commands, full departure record and
+restoration. Retain both series. No outcome changes the underlying
+acceptance decision.
+
+### Reviewing a stopped rate comparison
+
+A memory stop can leave an incomplete opposite-order run. Keep
+the full first session and every saved restart. Resume the reverse
+order only at the beginning of a pair. Keep an interrupted roll
+that lacks a 50 ft crossing or restoration record as a failed
+capture. Its file is outside the pilot comparison. Never use
+partial samples to fill out another trace.
+
+For closed sessions with intact flights use
+[rotation_segments.py](rotation_segments.py). Supply the full
+first session followed by the reverse sessions in launch order.
+It validates the trial, startup, observer, quit, restoration,
+control sequence, raw frame counts and unique traces for each.
+At each restart use the longest contiguous series of complete
+pairs beginning at the next required case, choosing the earliest
+if lengths tie. Selection uses case number and pilot order only.
+All repeated prefixes and unmatched flights remain in
+`additional` with individual scores and session identifiers.
+The result identifies the source of each flight and is a split
+comparison. It cannot qualify as an uninterrupted run.

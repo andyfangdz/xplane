@@ -2,7 +2,57 @@
 
 **Simulator use only.** These are observations in X-Plane 12.4.5 on Windows x64. They describe a trial build, 1.20, flown from a copy beside the installed 1.19 aircraft. They are not real-world performance data.
 
-Up to 1.19 the flight model was checked at one cruise point and two climb points, and each was also a tuning target. The matrix replaces that with 31 points taken from the handbook's cruise, climb and balked-landing tables. Ten are used for tuning. Twenty-one are never used for tuning and show whether the result holds elsewhere in the tables.
+Up to 1.19 the flight model was checked at one cruise point and two climb points, and each was also a tuning target. The original matrix has 31 points from the handbook's cruise, climb and balked-landing tables. Ten were used to fit the 1.20 model. The other 21 retained the label `hold` even when they informed later changes. Keep the original set as a regression check.
+
+## Standard-day coverage in 1.38
+
+Run `matrix.py list --group coverage` for the separate 51-point
+extension. This selection uses all remaining standard-day cruise
+rows and every remaining interior standard-day climb row at both
+weights, including the half-flap and full-flap tables. No result
+from a flight determines which cards to include.
+
+| Condition | Original | Extra | Total |
+| --- | ---: | ---: | ---: |
+| ISA cruise | 14 | 34 | 48 |
+| ISA climb, interior altitudes | 11 | 17 | 28 |
+| Off-standard temperature | 6 | 0 | 6 |
+
+The moving climb window can extend above or below its target.
+At the ends of the table this could require extrapolation. For
+clean climbs the extension stops at 12,000 ft, for flapped climbs
+at 8,000 ft. All start at 2,000 ft or higher. Cruise uses the
+original boundary checks at the edges. The engine deck already
+uses published values across the range, so these new flights
+check interpolation and the combined aircraft response. They
+do not supply an independent aircraft reference.
+
+Use `matrix.py run --cards NAME,NAME --retry 0` with the usual trial,
+version, port and output options to split the coverage list over
+several sessions. The default `all` group still flies 31 cards.
+Use `matrix.py report --attempts` on the resulting matrix folders
+to retain unsuccessful and repeated observations alongside successes.
+Review the simulator logs and count each named point once when
+reporting coverage. Preserve rejection counts separately.
+
+For a second check, replay all 15 samples in every recording from
+one build with [matrix_review.py](matrix_review.py). Supply the
+matrix output directories, including every repeated attempt.
+
+```powershell
+python tools/sr20g6/matrix_review.py --group original $originalA $originalB
+python tools/sr20g6/matrix_review.py --group coverage $extraA $extraB $extraC
+python tools/sr20g6/matrix_review.py $originalA $originalB $extraA $extraB $extraC
+```
+
+The reviewer requires the recorded revision of `trial.py`. It
+recreates each target and load request, checks power control,
+autopilot modes and active aircraft identity, then reruns the
+flight scoring code. It compares the result to the stored sample
+statistics, deltas and limits. Mixed builds and duplicate samples
+are errors. A miss counts as a measured point, a rejected run does
+not, and both prevent a clean result even after a successful repeat.
+Check session shutdown, restoration and plugin logs separately.
 
 ## The cards
 
@@ -175,3 +225,7 @@ The propeller loss fades out by J = 0.48; every matrix point flies at J ≥ 0.49
 | `cr12-25-152` (hold-out) | 0.77 | −2.0 kt | −2.1 kt |
 
 All within a few fpm or 0.1 kt of 1.20; the flap climbs differ by no more than the card-to-card scatter.
+
+## Host memory during long trials
+
+Use one trial aircraft per hidden Field session. The wrapper `session.ps1` passes the selected simulator root and texture resolution to the harness. On the 1.35 development host, use `-TextureResolution 1 -CheckMemory`. This optional check reserves 39 GiB free commit and 27 GiB available physical memory before launch. It enables `standby.py --check-memory` to check for 12 GiB free commit and 6 GiB physical before claiming each queued command. At a low reading or unavailable counter the queue stays intact, the driver asks the harness to shut down and the wrapper returns 4. These are host-specific guardrails. Memory can still run out during an individual command. Keep the harness state checks and inspect its shutdown record.
