@@ -23,6 +23,9 @@ Rust and built together in one Cargo workspace:
   guidance, staged drag chute, and ball/bar landing lights. See the
   [source and installation instructions](plugins/shuttle-hud/README.md) and
   [illustrated reports and flight evidence](docs/shuttle-hud/README.md).
+- **SR20 G6 Field Edition** builds a local aircraft from the installed Laminar SR22.
+  Start with the [1.39 AP handoff](docs/sr20g6/handoff-1.39-ap.md) for the active
+  systems trial, the frozen pilot build and the verified test commands.
 - **Power-off 180** — deterministic TorqueSim SR20 maneuver and attitude guidance and a
   native G1000-style HUD, with a reversible flight-test runner. See the
   [runner and reproduction instructions](tools/flight-test-harness/README.md),
