@@ -10,7 +10,7 @@ from release import VERSION
 
 def run(api, args, log):
     api.refresh_catalogs()
-    lifecycle.verify_aircraft(api)
+    lifecycle.verify_aircraft(api, lifecycle.field_path(args.acf, args.version))
     field=t.MOD
     fuel='laminar/sr22/fuel_sel_'
     pfd="sim/GPS/g1000n1_popup"
@@ -27,6 +27,8 @@ def run(api, args, log):
               init="sim/cockpit2/fuel/fuel_totalizer_init_kg",
               used="sim/cockpit2/fuel/fuel_totalizer_sum_kg",
               database="sim/cockpit/g1000/g1000_n2_overlay",fuel_stage=field+"eis_fuel_stage")
+    if args.version>=139:
+        refs.update(proposed=field+"eis_fuel_initial_gal", added=field+"eis_fuel_added_gal")
     if field+"eis_startup_stage" in api.datarefs: refs["phase"]=field+"eis_startup_stage"
     for n in ("version active fuel_guard_open eis_pfd_draws electrics_ready cb_fuel_qty_open cb_fuel_qty_blocked "
               "backup_actual parked sample_count water_samples gascolator_seconds dipstick_out inspected "
@@ -37,7 +39,7 @@ def run(api, args, log):
         raw=api.get_batch(refs.values())
         s={k:raw[r][:3] if isinstance(raw[r],list) else raw[r] for k,r in refs.items()}
         log['observations'].append(dict(label=label,**s))
-        if s['version']!=VERSION or s['speed']>.25 or s['contact']!=[1,1,1] or s['running'][0] or s['deployed']:
+        if s['version']!=args.version or s['speed']>.25 or s['contact']!=[1,1,1] or s['running'][0] or s['deployed']:
             raise RuntimeError('Invalid parked aircraft')
         if shot: capture.screenshot(api,args.xplane/'Output/screenshots',args.out,label,log,paused=False)
         return s
@@ -133,7 +135,13 @@ def run(api, args, log):
             log["errors"].append("Missing fuel initialization prompt")
         else:
             send('sim/GPS/g1000n3_softkey3')
+            if args.version>=139:
+                check("fuel_tabs",fuel_stage=1,proposed=26,init=s["init"],used=s["used"])
             send('sim/GPS/g1000n3_softkey10')
+            if args.version>=139:
+                check("fuel_undo",fuel_stage=1,proposed=s["proposed"],added=0,
+                      init=s["init"],used=s["used"])
+                send('sim/GPS/g1000n3_clr')
             check("fuel_cancelled",fuel_stage=0,init=s["init"],used=s["used"])
     finally:
         try:
@@ -156,8 +164,10 @@ if __name__=='__main__':
     p.add_argument('--port',type=int,required=True)
     p.add_argument('--out',type=Path,required=True)
     p.add_argument('--xplane',type=Path,default=Path("D:/X-Plane 12"))
+    p.add_argument('--acf',default=t.PATH)
+    p.add_argument('--version',type=int,default=VERSION)
     args=p.parse_args()
-    args.out.mkdir(parents=True)
+    args.out.mkdir(parents=True,exist_ok=True)
     log=dict(observations=[],captures={},errors=[],status='incomplete')
     try:
         with t.XPlaneApi(args.port,timeout=45,workers=12) as api: run(api,args,log)

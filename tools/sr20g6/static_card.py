@@ -11,7 +11,7 @@ from pathlib import Path
 import time
 
 import trial as t
-from lifecycle import verify_aircraft
+from lifecycle import owner, verify_aircraft
 from release import VERSION
 
 SWITCH = "sim/cockpit2/switches/alternate_static_air_ratio"
@@ -58,12 +58,13 @@ def guard(s, version, paused=False):
         raise RuntimeError("Outside stable offshore cruise envelope")
 
 
-def check(s, alternate, blocked):
-    owned = int(not blocked)
+def check(s, alternate, blocked, *, calibrated_alternate=False):
+    """The fully selected alternate bypasses a sole primary blockage on L."""
+    owned = int(not blocked or (calibrated_alternate and alternate == 1))
     if (s["blockage"] != 6*blocked or abs(s["alternate"]-alternate) > .01
             or s["ias_override"] != owned or s["ias_active"] != owned):
         return False
-    if blocked:
+    if not owned:
         return True
     # Independent linear check against the handbook. The plugin uses a
     # shape-preserving cubic and Web API reads can straddle frames.
@@ -75,15 +76,23 @@ def check(s, alternate, blocked):
         abs(s[key]-expected) < .65 for key in ("kias", "copilot", "standby", "field_kias"))
 
 
+def paused_primary(s, version):
+    """An established, enabled flight holds the IAS pair on pause since 1.24."""
+    expected = owner(version, True, True)
+    return (s["paused"] == s["enabled"] == 1
+            and s["alternate"] == s["blockage"] == 0
+            and s["active"] == s["ias_override"] == s["ias_active"] == expected)
+
+
 def run(api, log):
     api.refresh_catalogs()
-    verify_aircraft(api)
+    verify_aircraft(api, log.setdefault("acf", t.PATH))
     api.require_datarefs(REFS.values())
     first = log["initial"] = read(api, log, "initial")
     guard(first, log["version"], True)
-    if (first["alternate"] or first["blockage"] or first["ias_override"] or first["ias_active"]
+    if (not paused_primary(first, log["version"])
             or abs(first["fpm"]) > 180 or abs(first["bank"]) > 3):
-        raise RuntimeError("Requires paused stable cruise with primary static healthy and IAS released")
+        raise RuntimeError("Requires paused stable cruise with healthy primary static and expected IAS ownership")
     deadline = time.monotonic()+18
 
     def observe(phase, alternate=0, blocked=False):
@@ -137,7 +146,7 @@ def run(api, log):
         t.pause(api, True, 5)
         s = log["after"] = read(api, log, "paused")
         guard(s, log["version"], True)
-        if any(s[k] != first[k] for k in ("alternate", "blockage", "ias_override", "ias_active")):
+        if not paused_primary(s, log["version"]):
             errors.append("Static source, failure or paused IAS ownership mismatch")
         if errors:
             raise RuntimeError(f"Cleanup failed: {errors}")
@@ -148,10 +157,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--version", type=int, default=VERSION)
+    parser.add_argument("--acf", default=t.PATH, help="Expected relative aircraft path")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=False)
-    log = dict(status="incomplete", version=args.version, trace=[], observations={}, refs=REFS,
+    log = dict(status="incomplete", version=args.version, acf=args.acf, trace=[], observations={}, refs=REFS,
                script_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
     with (args.out/"static.json").open("x", encoding="utf8") as stream:
         try:

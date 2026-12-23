@@ -8,6 +8,7 @@ import engine_check as e
 import trial as t
 import wb_check as wb
 from release import VERSION
+from lifecycle import field_path
 
 GCU = "sim/GPS/gcu478/"
 MODE = "sim/cockpit/g1000/gcu478_input_sel"
@@ -17,7 +18,10 @@ RESERVE = e.MOD+"wb_reserve_gal"
 
 def run(api, args, log):
     api.refresh_catalogs()
-    e.verify_aircraft(api, args.acf)
+    e.verify_aircraft(api, field_path(args.acf, args.version))
+    pounds = args.version >= 139
+    taxi = e.MOD+"wb_taxi_lb"
+    reserve_lb = e.MOD+"wb_reserve_lb"
     refs = sorted({*wb.READS, MODE, *(r for r in api.datarefs if r.startswith(e.MOD))})
     api.require_datarefs(refs)
     initial = log["initial"] = api.get_batch(refs)
@@ -41,6 +45,15 @@ def run(api, args, log):
             e.screenshot(api, args.xplane/"Output/screenshots", args.out, label, log, paused=False)
         return raw
 
+    def set_reserve():
+        check("reserve", 6)
+        for digit in ("6", "3") if pounds else ("1", "0", "dot", "5"):
+            send(GCU+digit)
+        entered = check("reserves", 6, True)
+        if entered[RESERVE] != 10.5 or (pounds and entered[reserve_lb] != 63):
+            raise RuntimeError("Reserve entry or conversion")
+        send(GCU+"ent")
+
     popup = False
     try:
         t.pause(api, False, 8)
@@ -54,6 +67,17 @@ def run(api, args, log):
         send(SHOW)
         start = check("direct", capture=True)
         send(GCU+"cursor")
+        if pounds:
+            check("taxi", 7, True)
+            for digit in "12":
+                send(GCU+digit)
+            edited = check("taxi_edit", 7)
+            takeoff = edited[e.MOD+"wb_ramp_lb"] - edited[e.MOD+"wb_takeoff_lb"]
+            if (edited[taxi] != 12 or abs(takeoff-12) > .002
+                    or edited[e.MOD+"wb_ramp_lb"] != start[e.MOD+"wb_ramp_lb"]):
+                raise RuntimeError("Taxi entry did not change takeoff independently")
+            send(GCU+"ent")
+            set_reserve()
         check("cursor", 0)
         for digit in "185":
             send(GCU+digit)
@@ -61,15 +85,14 @@ def run(api, args, log):
         if edit[wb.PILOT] != 185:
             raise RuntimeError("Keypad pilot entry")
         send(GCU+"ent")
-        send(GCU+"outer_down")
-        check("reserve", 6)
-        for digit in ("1", "0", "dot", "5"):
-            send(GCU+digit)
-        reserve = check("reserves", 6, True)
-        if reserve[RESERVE] != 10.5:
-            raise RuntimeError("Reserve volume")
-        send(GCU+"ent")
-        send(GCU+"outer_down")
+        if pounds:
+            check("copilot", 1)
+            for _ in range(4):
+                send(GCU+"outer_up")
+        else:
+            send(GCU+"outer_down")
+            set_reserve()
+            send(GCU+"outer_down")
         check("cargo", 5)
         for digit in "350":
             send(GCU+digit)
@@ -83,7 +106,10 @@ def run(api, args, log):
             raise RuntimeError("Undo did not exit")
         send(SHOW)
         original = check("restored_load")
-        if any(original[r] != start[r] for r in (wb.ZFW, wb.PILOT, RESERVE)):
+        restore = [wb.ZFW, wb.PILOT, RESERVE]
+        if pounds:
+            restore.extend([taxi, reserve_lb])
+        if any(original[r] != start[r] for r in restore):
             raise RuntimeError("Load sheet not rolled back")
         # Confirm a review with no fuel change. This must never reset fuel used.
         send(e.MFD_CMD+"softkey11")
@@ -112,7 +138,7 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--acf", default=t.PATH, help="Aircraft file relative to the simulator root")
     args = parser.parse_args()
-    args.out.mkdir(parents=True)
+    args.out.mkdir(parents=True, exist_ok=True)
     log = dict(snapshots={}, captures={}, commands=[], status="incomplete")
     with (args.out/"evidence.json").open("x", encoding="utf8") as stream:
         try:

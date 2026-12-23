@@ -6,6 +6,7 @@ These two toggles have no native readback. Use only a dedicated test flight.
 import argparse
 from contextlib import contextmanager
 import json
+import math
 from pathlib import Path
 import time
 
@@ -58,9 +59,20 @@ MEASURE = [
 ]
 
 
-def check(raw, paused):
+SHAFT_SPEED = "sim/flightmodel/engine/ENGN_tacrad"
+
+
+def check(raw, paused, *, tach_failed=False):
     s = {key: raw[r][0] if isinstance(raw[r], list) else raw[r]
          for key, r in t.REFS.items() if r in raw}
+    if tach_failed:
+        # The failed instrument reads zero. Apply the same RPM limits to
+        # the rotating shaft in this case, and require the fault readback.
+        if raw["sim/operation/failures/rel_RPM_ind_0"] != 6:
+            raise RuntimeError("Missing tachometer failure")
+        s["rpm"] = raw[SHAFT_SPEED][0]*30/math.pi
+        if not math.isfinite(s["rpm"]):
+            raise RuntimeError("Invalid shaft speed")
     if (raw[PAUSED] != paused or not s["running"] or s["rpm"] < 300 or s["path_override"]
             or not s["avionics"] or not raw[MOD+"enabled"] or not raw[MOD+"aircraft_match"]
             or not raw[MOD+"eis_registered"] or (not paused and not raw[MOD+"active"])

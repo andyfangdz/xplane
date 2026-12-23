@@ -11,7 +11,7 @@ import time
 
 import engine_check as e
 import trial as t
-from lifecycle import verify_aircraft
+from lifecycle import field_path, verify_aircraft
 from release import VERSION
 
 
@@ -37,7 +37,7 @@ PRE_KEY = [*e.GUARD, *MENU, PILOT, FIXED, STATIONS, t.REFS["fuel"], t.REFS["fuel
 PICTURES = ("wb", "zoom", "edit", "undo")
 
 
-def check_load(initial, raw, record):
+def check_load(initial, raw, record, *, expected_init_kg=None):
     """Check the actual aircraft independently of the on-screen proposal."""
     if raw[STATIONS] != initial[STATIONS] or abs(raw[FIXED]-initial[FIXED]) > .001:
         raise RuntimeError("Payload changed during a display-only edit")
@@ -51,7 +51,9 @@ def check_load(initial, raw, record):
     tolerance = .002 + max(initial[flow][0], raw[flow][0])
     record["fuel_check_kg"] = dict(init_change=init, tank_burn=burn, used=used,
                                    engine_used=engine, tolerance=tolerance)
-    if (init != 0 or min(used, engine, burn) < -.0001
+    wrong = (init != 0 if expected_init_kg is None else
+             abs(raw[e.FUEL+"init_kg"]-expected_init_kg) > .0001)
+    if (wrong or min(used, engine, burn) < -.0001
             or max(abs(used-burn), abs(engine-burn)) > tolerance):
         raise RuntimeError("Totalizer changed independently of tank burn")
 
@@ -71,6 +73,9 @@ def check_plan(raw, record, delta_lb=0):
     record["load_expected"] = values = dict(
         zfw_lb=zfw, ramp_lb=zfw+fuel, takeoff_lb=zfw+max(0, fuel-9),
         current_lb=zfw+left, station_in=moment/(zfw+left))
+    if raw.get(t.MOD+"version", 0) >= 139:
+        values.update(mac_pct=(values["station_in"]-133.1)*100/47.7,
+                      taxi_lb=9, reserve_lb=raw[t.MOD+"wb_reserve_gal"]*6)
     for key, value in values.items():
         # The totalizer advances in one-second steps and is read asynchronously.
         tolerance = .002 if key == "station_in" else .06
@@ -80,7 +85,7 @@ def check_plan(raw, record, delta_lb=0):
 
 def run(api, args, log):
     api.refresh_catalogs()
-    verify_aircraft(api)
+    verify_aircraft(api, field_path(args.acf, args.version))
     api.require_datarefs(READS)
     for cmd in COMMANDS:
         if cmd not in api.commands:
@@ -181,10 +186,14 @@ def run(api, args, log):
         step("graph", GRAPH, 2)
         step("zoom", GRAPH, 2, zoom=1)
         step("back", e.FUEL_WB, 2)
-        step("pilot", CURSOR, 2, field=0)
+        pounds = args.version >= 139
+        if pounds:
+            step("taxi", CURSOR, 2, field=7)
+            step("reserve", NEXT, 2, field=6)
+        step("pilot", NEXT if pounds else CURSOR, 2, field=0)
         step("edit", e.PLUS_ONE, 2, field=0, edited=True)
-        step("accepted", ENTER, 2, field=0, edited=True)
-        step("next", NEXT, 2, field=1, edited=True)
+        step("accepted", ENTER, 2, field=int(pounds), edited=True)
+        step("next", NEXT, 2, field=1+int(pounds), edited=True)
         step("cursor_off", CURSOR, 2, edited=True)
         step("cancel", e.CLEAR)
         step("reopen", e.FUEL_WB, 1)
@@ -212,9 +221,10 @@ def main():
     parser.add_argument("--xplane", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--version", type=int, default=VERSION)
+    parser.add_argument("--acf", default=t.PATH)
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
-    log = dict(status="incomplete", captures={}, snapshots={}, commands=[])
+    log = dict(status="incomplete", captures={}, snapshots={}, commands=[], acf=args.acf, version=args.version)
     with (args.out/"evidence.json").open("x", encoding="utf-8") as stream:
         try:
             with t.XPlaneApi(args.port, workers=24) as api:
