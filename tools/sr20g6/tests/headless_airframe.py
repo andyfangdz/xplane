@@ -20,8 +20,8 @@ ICAO = "sim/aircraft/view/acf_ICAO"
 RPM = 2700.0
 RAD_S = RPM * math.pi / 30
 DIAMETER = 1.8796
-SHARE, FADE_FROM, FADE_TO = 0.21, 0.35, 0.48
-HOLD, ROLLING, SLOW, FAST = 0.75, 0.26, 0.5, 3.0
+SHARE, FADE_FROM, FADE_TO = 0.17, 0.302, 0.495
+HOLD, ROLLING, SLOW, FAST = 0.75, 0.269, 0.5, 3.0
 FILE_BRAKE = 0.55  # the aircraft file's value
 
 SEEDS = {
@@ -41,10 +41,16 @@ def smooth(u):
 
 def loss(thrust, tas, rpm=RPM):
     j = tas / (rpm / 60 * DIAMETER)
-    return thrust * SHARE * (1 - smooth((j - FADE_FROM) / (FADE_TO - FADE_FROM)))
+    low = SHARE * (1 - smooth((j - FADE_FROM) / (FADE_TO - FADE_FROM)))
+    residual = .015 * (1 - smooth((j - .65) / .10))
+    # Algebraically equivalent to the quadratic blend in the compiled model.
+    extension = max(0., 2*residual-low)**2/(4*residual) if residual else 0.
+    return thrust * (low+extension)
 
 
 def brake(speed):
+    if abs(speed) >= 20:
+        return ROLLING + (0.215 - ROLLING) * smooth((abs(speed) - 20) / 14)
     return HOLD + (ROLLING - HOLD) * smooth((abs(speed) - SLOW) / (FAST - SLOW))
 
 
@@ -57,13 +63,46 @@ def scenarios(host):
     hand_back(host)
     brakes(host)
     odd_inputs(host)
+    flap_drag(host)
+
+
+def flap_drag(host):
+    drag = "sim/aircraft/controls/acf_flap_cd"
+    flaps = "sim/cockpit2/controls/flap_system_deploy_ratio"
+    seeds = {**SEEDS, drag[4:]: ("float", .0585), flaps[4:]: ("float", .5),
+             "aircraft/controls/acf_flap_cl": ("float", .7),
+             "aircraft/controls/acf_flap_cm": ("float", -.306)}
+    host.run("flap_drag", f"""
+wait 0.3
+expect {drag} .0439 .0441
+expect sim/aircraft/controls/acf_flap_cm -.2501 -.2499
+set {flaps} 0.75
+wait 0.1
+expect {drag} .0529 .0531
+expect sim/aircraft/controls/acf_flap_cm -.3251 -.3249
+set {flaps} 1
+wait 0.1
+expect {drag} .0619 .0621
+set {REPLAY} 1
+wait 0.1
+expect {drag} .0584 .0586
+set {REPLAY} 0
+wait 0.2
+expect {drag} .0619 .0621
+set {drag} .06
+wait 0.2
+expect {drag} .0599 .0601
+expect sim/aircraft/controls/acf_flap_cl .699 .701
+expect sim/aircraft/controls/acf_flap_cm -.307 -.305
+""", seeds=seeds)
 
 
 def thrust_loss(host):
     # Standstill, through the fade, lift-off, the climb range; the force is
     # positive along the aircraft's axial (aft) axis and follows thrust.
     steps = [(0.0, 4000.0), (30.0, 3200.0), (36.0, 3000.0), (38.6, 2900.0), (41.0, 2850.0),
-             (43.0, 2800.0), (45.0, 2700.0), (49.4, 2500.0), (60.0, 2200.0)]
+             (43.0, 2800.0), (45.0, 2700.0), (49.4, 2500.0), (55.0, 2350.0),
+             (57., 2300.), (60.0, 2200.0), (62.5, 2100.), (64., 2000.), (70., 1800.)]
     script = "wait 0.3\n"
     for tas, thrust in steps:
         want = loss(thrust, tas)
@@ -75,10 +114,14 @@ expect @prop_loss_n {band(want)}
 expect {AXIAL} {band(want)}
 """
     host.run("loss_profile", script, seeds=SEEDS)
-    host.run("loss_zero_in_climb_and_follows_power", f"""
+    host.run("loss_through_climb_and_follows_power", f"""
 wait 0.3
 expect {AXIAL} {band(loss(4000, 0))}
 set {TAS} 46
+wait 0.1
+expect {AXIAL} 59.9 60.1
+expect @prop_loss_n 59.9 60.1
+set {TAS} 65
 wait 0.1
 expect {AXIAL} 0 0
 expect @prop_loss_n 0 0
@@ -185,7 +228,7 @@ expect {BRAKE} {ROLLING - 0.001} {ROLLING + 0.001}
 
 def brakes(host):
     script = "wait 0.3\n"
-    for speed in (0.0, 0.4, 1.0, 1.75, 2.5, 3.0, 5.0, 60.0, -0.2, -10.0):
+    for speed in (0.0, 0.4, 1.0, 1.75, 2.5, 3.0, 5.0, 20.0, 27.0, 34.0, 60.0, -0.2, -10.0, -27.0):
         want = brake(speed)
         script += f"set {GROUND} {speed}\nwait 0.1\nexpect {BRAKE} {want - 0.0005} {want + 0.0005}\n"
     script += f"""set @tune/brake_rolling 0.3
@@ -199,8 +242,39 @@ expect {BRAKE} 0.5995 0.6005
 set @tune/brake_rolling 0.9
 wait 0.1
 expect @tune/brake_rolling 0.2999 0.3001
+set @tune/brake_fast 0.2
+set {GROUND} 40
+wait 0.1
+expect {BRAKE} 0.1999 0.2001
+set @tune/brake_fast 0.4
+wait 0.1
+expect @tune/brake_fast 0.1999 0.2001
 """
     host.run("brake_schedule", script, seeds=SEEDS)
+    # A light axle at full braking uses the capped correction. Differential
+    # only and zero-speed braking must retain the native schedule.
+    host.run("brake_load", f"""
+wait 0.3
+set {GROUND} 15
+set sim/cockpit2/controls/left_brake_ratio 1
+set sim/cockpit2/controls/right_brake_ratio 1
+wait 0.8
+expect @brake_main_n 4999 5001
+expect @brake_factor 1.4999 1.5001
+expect {BRAKE} {ROLLING*1.5-.0005} {ROLLING*1.5+.0005}
+set sim/cockpit2/controls/right_brake_ratio 0
+wait 0.1
+expect @brake_factor 1 1
+set sim/cockpit2/controls/right_brake_ratio 1
+set {GROUND} 0
+wait 0.1
+expect @brake_factor 1 1
+expect {BRAKE} 0.7499 0.7501
+""", seeds=SEEDS | {
+        "flightmodel2/gear/tire_vertical_force_n_mtr": ("float_array", [3000., 2500., 2500.]),
+        "cockpit2/controls/left_brake_ratio": ("float", 1.),
+        "cockpit2/controls/right_brake_ratio": ("float", 1.),
+    })
     # Another writer: the plugin stands down and never overwrites it, also
     # not when it is disabled.
     host.run("brake_foreign_writer", f"""
@@ -255,5 +329,5 @@ expect {AXIAL} 0 0
 set {SPEED} {RAD_S}
 set {GROUND} 1e30
 wait 0.1
-expect {BRAKE} {ROLLING - 0.001} {ROLLING + 0.001}
+expect {BRAKE} 0.214 0.216
 """, seeds=SEEDS)

@@ -33,6 +33,7 @@ AVIONICS = "sim/cockpit2/switches/avionics_power_on"
 PITOT_SW = "sim/cockpit2/ice/ice_pitot_heat_on_pilot"
 PITOT_FAIL = "sim/operation/failures/rel_ice_pitot_heat1"
 STALL = "sim/cockpit2/annunciators/stall_warning"
+DETECTOR = "sim/operation/failures/rel_stall_warn"
 BACKUP = "sim/cockpit2/EFIS/G1000_reversionary_mode"
 OVERLAY = "sim/cockpit/g1000/g1000_n1_overlay"
 PAUSED = "sim/time/paused"
@@ -295,6 +296,40 @@ wait 1
 {shows(('STALL', W))}
 set {STALL} 0
 wait 1
+{shows()}
+""")
+    # A failed pressure switch and a dead feed remove the same signal.
+    # A breaker repair must leave an independently failed detector failed.
+    run(host, "stall_detector", f"""
+{QUIET_CHECK}
+set {DETECTOR} 1
+wait 0.4
+{shows()}
+set {DETECTOR} 6
+wait 0.5
+{shows(('STALL WARN FAIL', C))}
+cmd @cb_stall
+wait 0.5
+expect {DETECTOR} 6 6
+{shows(('STALL WARN FAIL', C))}
+cmd @cb_stall
+wait 0.5
+expect {DETECTOR} 6 6
+{shows(('STALL WARN FAIL', C))}
+set {GROUND} 0
+set {STALL} 1
+wait 1
+{shows(('STALL WARN FAIL', C))}
+set {DETECTOR} 0
+wait 0.5
+{shows(('STALL', W))}
+cmd @cb_stall
+wait 0.5
+{shows(('STALL WARN FAIL', C))}
+set {STALL} 0
+cmd @cb_stall
+wait 0.5
+expect {DETECTOR} 0 0
 {shows()}
 """)
     run(host, "flaps_overspeed", f"""

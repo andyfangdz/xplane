@@ -39,6 +39,10 @@ def screenshot(api, folder, output, label, log, paused=True):
     if paused:
         command(api, SHOT)
     else:
+        # state() uses worker connections. After a long passive trace the
+        # calling thread's connection may have expired. A synchronous read
+        # can safely reconnect. A screenshot command cannot be retried.
+        data[PAUSED] = api.get_scalar(PAUSED)
         api.command(SHOT, .2)
     deadline = time.monotonic() + 12
     while time.monotonic() < deadline:

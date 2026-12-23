@@ -158,6 +158,7 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--version", type=int, default=VERSION)
+    parser.add_argument("--acf", default=trial.PATH, help="Aircraft file relative to the simulator root")
     parser.add_argument("--offset", type=float, default=790.)
     args = parser.parse_args()
     args.baseline, args.climbing, args.alt, args.lead = False, False, 6000, 0.

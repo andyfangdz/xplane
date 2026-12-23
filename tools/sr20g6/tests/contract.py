@@ -13,6 +13,13 @@ parser = argparse.ArgumentParser()
 parser.add_argument("binary", type=Path)
 parser.add_argument("catalog", type=Path)
 parser.add_argument("out", type=Path)
+history = parser.add_mutually_exclusive_group()
+history.add_argument("--prior-rebound", action="store_true",
+                     help="Expect the earlier slow-extension law on the archived V plugin")
+history.add_argument("--rebound-y", action="store_true",
+                     help="Expect the intermediate travel term without the rate correction")
+history.add_argument("--rebound-z", action="store_true",
+                     help="Expect fixed relaxation with the Z rate correction")
 args = parser.parse_args()
 args.out = args.out.resolve()
 args.out.mkdir(parents=True)
@@ -26,17 +33,22 @@ state.write_text("1 110 52 5.8 0.9 0.5\n")
 # every xphost build. Keep the simulator's types for the actual dependencies.
 # The engine, instrument, electrical and systems modules. The display pages
 # stay on the stock engine strip here, as they do without their datarefs.
-needed = {name for module in ("flight.rs", "engine", "instruments", "electrics", "study", "breaker_panel")
+needed = {name for module in ("flight.rs", "engine", "airframe", "instruments", "electrics", "study",
+                              "breaker_panel", "standby")
           for source in ([PLUGIN/module] if module.endswith(".rs") else sorted((PLUGIN/module).glob("*.rs")))
           if source.name != "tests.rs"
           for name in re.findall(r'"(sim/[^"]+)"', source.read_text())}
 catalog = args.out / "catalog.txt"
 lines = args.catalog.read_text(encoding="utf8", errors="replace").splitlines()
 found = {row.split("\t")[0]: row for row in lines if row.split("\t")[0] in needed}
-# Commands, not datarefs.
-needed = {n for n in needed if not n.startswith(("sim/flight_controls/", "sim/instruments/barometer_stby_",
-                                                "sim/operation/auto_start", "sim/operation/quick_start"))}
-assert set(found) == needed, needed - set(found)
+# Native commands and datarefs have separate catalogues. Check every
+# dependency against its exact name, including the altitude arm command.
+command_lines = args.catalog.with_name("Commands.txt").read_text(encoding="utf8", errors="replace").splitlines()
+commands = {row.split()[0]: row for row in command_lines if row.strip() and row.split()[0] in needed}
+assert not found.keys() & commands.keys()
+assert needed == found.keys() | commands.keys(), needed - found.keys() - commands.keys()
+command_catalog = args.out / "commands.txt"
+command_catalog.write_text("\n".join(commands.values()) + "\n", encoding="utf8", newline="\n")
 # XPLM exposes both [16][12] cylinder arrays as 192 contiguous floats.
 catalog.write_text("\n".join(found.values()).replace("float[16][12]", "float[192]") + "\n")
 refs = {
@@ -92,10 +104,135 @@ def run(name, script, acf="SR20_G6.acf"):
     path.write_text(script.replace("@", "sr20g6/field/"))
     (pkg / acf).touch()
     subprocess.run([ROOT/"tools/xphost/build/xphost.exe", "--pkg", pkg, "--acf", acf,
-                    "--xpl", binary, "--datarefs", catalog, "--profile", profile,
+                    "--xpl", binary, "--datarefs", catalog, "--commands", command_catalog, "--profile", profile,
                     "--clock", "fast", "--script", path, "--out", args.out/name],
                    check=True, timeout=30)
 
+
+run("damping", """
+set sim/aircraft/parts/acf_geardmp[0] 4099
+set sim/aircraft/parts/acf_geardmp[1] 11242
+set sim/aircraft/parts/acf_geardmp[2] 11242
+set sim/flightmodel2/gear/tire_vertical_deflection_mtr[1] 0.012
+set sim/flightmodel2/gear/tire_vertical_deflection_mtr[2] 0.009
+set sim/flightmodel2/gear/total_deflection_rate[1] 1.2
+set sim/flightmodel2/gear/total_deflection_rate[2] -0.15
+wait 0.3
+expect @active 1 1
+expect @damper_conflict 0 0
+expect @damper_left_ratio 0.438 0.439
+expect @damper_right_ratio 1 1
+expect sim/aircraft/parts/acf_geardmp[0] 4099 4099
+expect sim/aircraft/parts/acf_geardmp[1] 4929 4931
+expect sim/aircraft/parts/acf_geardmp[2] 11242 11242
+set sim/flightmodel2/gear/total_deflection_rate[1] -0.02
+wait 0.1
+expect @damper_left_ratio 1 1
+expect sim/aircraft/parts/acf_geardmp[2] 11242 11242
+set sim/flightmodel2/gear/total_deflection_rate[1] -0.06
+wait 0.1
+expect sim/aircraft/parts/acf_geardmp[1] 11242 11242
+set sim/flightmodel2/gear/total_deflection_rate[1] -0.01
+wait 0.1
+expect @damper_left_ratio 1.99 2.01
+set sim/flightmodel2/gear/tire_vertical_deflection_mtr[1] 0
+set sim/flightmodel2/gear/tire_vertical_deflection_mtr[2] 0
+set sim/flightmodel/position/local_vy -1.2
+set sim/flightmodel/position/y_agl 3
+wait 0.1
+expect sim/aircraft/parts/acf_geardmp[1] 11242 11242
+set sim/flightmodel/position/y_agl 1.5
+wait 0.1
+expect sim/aircraft/parts/acf_geardmp[1] 4929 4931
+expect sim/aircraft/parts/acf_geardmp[2] 4929 4931
+set sim/time/paused 1
+wait 0.1
+expect sim/aircraft/parts/acf_geardmp[1] 11242 11242
+expect sim/aircraft/parts/acf_geardmp[2] 11242 11242
+set sim/time/paused 0
+wait 0.1
+expect sim/aircraft/parts/acf_geardmp[1] 4929 4931
+set sim/aircraft/parts/acf_geardmp[2] 7800
+wait 0.1
+expect @damper_conflict 1 1
+expect sim/aircraft/parts/acf_geardmp[1] 11242 11242
+expect sim/aircraft/parts/acf_geardmp[2] 7800 7800
+expect sim/aircraft/parts/acf_geardmp[0] 4099 4099
+""")
+
+# Both tires gain 2 mm of deflection during total extension. Only the
+# right leg is below the rebound knee. Test the actual written values,
+# the reported ratios, release at reversal, and independent reset.
+slow = ("1 1", "11242 11242") if args.prior_rebound else ("1.13 1.16", "12700 13050")
+run("rebound", f"""
+set sim/aircraft/parts/acf_geardmp[0] 4099
+set sim/aircraft/parts/acf_geardmp[1] 11242
+set sim/aircraft/parts/acf_geardmp[2] 11242
+set sim/flightmodel2/gear/tire_vertical_deflection_mtr[1] 0.0075
+set sim/flightmodel2/gear/tire_vertical_deflection_mtr[2] 0.0075
+set sim/flightmodel2/gear/total_deflection_rate[1] -0.05
+set sim/flightmodel2/gear/total_deflection_rate[2] -0.02
+wait 0.3
+expect @active 1 1
+expect @damper_left_ratio 1 1
+expect @damper_right_ratio 1 1
+set sim/flightmodel2/gear/tire_vertical_deflection_mtr[1] 0.0095
+set sim/flightmodel2/gear/tire_vertical_deflection_mtr[2] 0.0095
+wait 0.1
+expect @damper_left_ratio 1.10 1.13
+expect @damper_right_ratio {slow[0]}
+expect sim/aircraft/parts/acf_geardmp[1] 12360 12705
+expect sim/aircraft/parts/acf_geardmp[2] {slow[1]}
+set sim/flightmodel2/gear/total_deflection_rate[2] 0.02
+wait 0.1
+expect @damper_left_ratio 1.06 1.09
+expect @damper_right_ratio 1 1
+set sim/flightmodel2/gear/tire_vertical_deflection_mtr[1] 0
+set sim/flightmodel2/gear/total_deflection_rate[2] -0.02
+wait 0.1
+expect @damper_conflict 0 0
+expect sim/aircraft/parts/acf_geardmp[0] 4099 4099
+expect sim/aircraft/parts/acf_geardmp[1] 11242 11242
+expect sim/aircraft/parts/acf_geardmp[2] 11242 11242
+""")
+
+if args.prior_rebound or args.rebound_y:
+    shallow, deep = "1.20 1.24", "1.20 1.24"
+    relaxed = "1.05 1.08", "1.05 1.08"
+elif args.rebound_z:
+    shallow, deep = "1.41 1.48", "1.20 1.24"
+    relaxed = "1.12 1.15", "1.05 1.08"
+else:
+    shallow, deep = "1.48 1.52", "1.23 1.25"
+    relaxed = "1.19 1.21", "1.08 1.09"
+run("rebound_rate", f"""
+set sim/aircraft/parts/acf_geardmp[0] 4099
+set sim/aircraft/parts/acf_geardmp[1] 11242
+set sim/aircraft/parts/acf_geardmp[2] 11242
+set sim/flightmodel2/gear/tire_vertical_deflection_mtr[1] 0.005
+set sim/flightmodel2/gear/tire_vertical_deflection_mtr[2] 0.02
+set sim/flightmodel2/gear/total_deflection_rate[1] -0.04
+set sim/flightmodel2/gear/total_deflection_rate[2] -0.04
+wait 0.3
+expect @active 1 1
+expect @damper_left_ratio 1 1
+expect @damper_right_ratio 1 1
+set sim/flightmodel2/gear/total_deflection_rate[1] -0.03
+set sim/flightmodel2/gear/total_deflection_rate[2] -0.03
+wait 0.1
+expect @damper_left_ratio {shallow}
+expect @damper_right_ratio {deep}
+wait 0.3
+expect @damper_left_ratio {relaxed[0]}
+expect @damper_right_ratio {relaxed[1]}
+set sim/flightmodel2/gear/total_deflection_rate[1] -0.04
+set sim/flightmodel2/gear/total_deflection_rate[2] -0.04
+wait 0.1
+expect @damper_conflict 0 0
+expect sim/aircraft/parts/acf_geardmp[0] 4099 4099
+expect sim/aircraft/parts/acf_geardmp[1] 11242 11242
+expect sim/aircraft/parts/acf_geardmp[2] 11242 11242
+""")
 
 # Since 1.20 the plugin trims X-Plane's power limit (0.70 to 1.12) and fuel map
 # (0.6 to 2.0) until the engine matches the handbook deck. This host's engine
@@ -107,7 +244,22 @@ expect @active 0 0
 expect @aircraft_match 0 0
 expect sim/aircraft2/engine/max_power_limited_watts 160325 160325
 """, "Cirrus SR22.acf")
-run("windmill", """
+# The fixture uses rad/s. Check both blade stops at the same shaft
+# speed, then verify the low and high plateaus and two intermediate points.
+dead = "0.2846 0.2866" if VERSION >= 138 else "0.379 0.381"
+blade_travel = "".join(f"""
+set sim/flightmodel2/engines/prop_pitch_deg[0] {angle}
+set sim/flightmodel/engine/ENGN_tacrad[0] {speed}
+wait 0.1
+expect @coupled 0 0
+expect @windmill_loss {band}
+expect sim/aircraft2/engine/engine_friction_ratio {band}
+""" for angle, speed, band in [
+    (6.5, 220, dead), (6.5, 140, "0.379 0.381"), (6.5, 180, "0.348 0.350"),
+    (6.5, 196.34954, "0.319 0.321"), (7.25, 220, dead), (8., 220, dead),
+    (8.75, 220, dead), (16., 220, dead), (23.1, 260, "0.279 0.281"), (23.1, 220, dead),
+]) if VERSION >= 138 else ""
+run("windmill", f"""
 wait 0.2
 expect @windmill_loss 0 0
 expect sim/aircraft2/engine/engine_friction_ratio 1 1
@@ -116,12 +268,13 @@ set sim/flightmodel/engine/ENGN_running[0] 0
 set sim/flightmodel/engine/ENGN_FF_[0] 0
 set sim/flightmodel/engine/ENGN_tacrad[0] 220
 wait 0.1
-expect @windmill_loss 0.379 0.381
-expect sim/aircraft2/engine/engine_friction_ratio 0.379 0.381
+expect @windmill_loss {dead}
+expect sim/aircraft2/engine/engine_friction_ratio {dead}
 expect @coupled 0 0
+{blade_travel}
 set sim/time/paused 1
 wait 0.1
-expect sim/aircraft2/engine/engine_friction_ratio 0.379 0.381
+expect sim/aircraft2/engine/engine_friction_ratio {dead}
 set sim/time/paused 0
 set sim/cockpit2/engine/actuators/starter_hit[0] 1
 wait 0.1
@@ -132,13 +285,13 @@ wait 0.1
 expect @windmill_loss 0 0
 set sim/flightmodel/failures/onground_any 0
 wait 0.1
-expect @windmill_loss 0.379 0.381
+expect @windmill_loss {dead}
 set sim/flightmodel/engine/ENGN_running[0] 1
 wait 0.1
 expect sim/aircraft2/engine/engine_friction_ratio 1 1
 set sim/flightmodel/engine/ENGN_running[0] 0
 wait 0.1
-expect @windmill_loss 0.379 0.381
+expect @windmill_loss {dead}
 set sim/aircraft2/engine/engine_friction_ratio .85
 wait 0.1
 expect @windmill_loss 0 0
@@ -363,6 +516,123 @@ wait 0.2
 expect @start_roughness 0.9 1
 expect @power_loss 0.09 0.14
 """)
+# Keep the original tail transfer check at its original net thrust.
+# The installed combination is tested independently below.
+run("wash", """
+set @tune/prop_loss 0
+wait 0.2
+set sim/flightmodel/position/true_airspeed 48
+set sim/weather/rho 1
+set sim/flightmodel/engine/POINT_thrust[0] 2000
+set sim/flightmodel/forces/M_plug_acf -25
+set sim/cockpit2/controls/flap_system_deploy_ratio 0
+wait 0.3
+expect @wash_nm 2100 2120
+expect sim/flightmodel/forces/M_plug_acf 2075 2095
+set sim/flightmodel/position/alpha 12
+wait 0.2
+expect @wash_nm 0 0
+expect sim/flightmodel/forces/M_plug_acf -25 -25
+set sim/flightmodel/position/alpha 6
+wait 0.2
+expect @wash_nm 2100 2120
+set sim/cockpit2/controls/flap_system_deploy_ratio 0.5
+wait 0.2
+expect @wash_nm 0 0
+expect sim/flightmodel/forces/M_plug_acf -25 -25
+set sim/cockpit2/controls/flap_system_deploy_ratio 0
+wait 0.2
+expect @wash_nm 2100 2120
+set sim/flightmodel/position/true_airspeed 55
+set sim/flightmodel/engine/POINT_thrust[0] 1650
+wait 0.2
+expect @wash_nm 1510 1512
+expect sim/flightmodel/forces/M_plug_acf 1485 1487
+set sim/flightmodel/position/true_airspeed 45
+set sim/flightmodel/engine/POINT_thrust[0] 710
+set sim/cockpit2/controls/flap_system_deploy_ratio 1
+wait 0.2
+expect @wash_nm 0 0
+expect sim/flightmodel/forces/M_plug_acf -25 -25
+set sim/cockpit2/controls/flap_system_deploy_ratio 0
+wait 0.2
+expect @wash_nm 780 782
+set sim/time/paused 1
+set sim/flightmodel/forces/M_plug_acf -25
+wait 0.2
+expect sim/flightmodel/forces/M_plug_acf -25 -25
+set sim/time/paused 0
+wait 0.2
+expect sim/flightmodel/forces/M_plug_acf 755 757
+set sim/operation/prefs/replay_mode 1
+wait 0.2
+expect @wash_nm 0 0
+expect sim/flightmodel/forces/M_plug_acf -25 -25
+set sim/operation/prefs/replay_mode 0
+wait 0.2
+expect @wash_nm 780 782
+set @enabled 0
+wait 0.2
+expect @wash_nm 0 0
+expect sim/flightmodel/forces/M_plug_acf -25 -25
+""")
+# The host supplies 2,500 RPM and rho=1. At 48 m/s the pressure cap
+# is active. At 55 m/s J=0.702277, so the 11.530 N loss leaves the
+# clean tail at (1650-11.530) * 1.1 / (1+332.5/1650) N m. At 45 m/s
+# use the full residual, 710 * 0.985 * 1.1. Keep the foreign -25 N m.
+run("wash_installed", """
+wait 0.2
+expect @tune/prop_loss 0.1699 0.1701
+set sim/flightmodel/position/true_airspeed 48
+set sim/weather/rho 1
+set sim/flightmodel/engine/POINT_thrust[0] 2000
+set sim/flightmodel/forces/M_plug_acf -25
+set sim/cockpit2/controls/flap_system_deploy_ratio 0
+set sim/flightmodel/position/alpha 6
+wait 0.3
+expect @prop_loss_n 29.99 30.01
+expect @wash_nm 2109.6 2109.8
+expect sim/flightmodel/forces/M_plug_acf 2084.6 2084.8
+set sim/flightmodel/position/true_airspeed 55
+set sim/flightmodel/engine/POINT_thrust[0] 1650
+wait 0.2
+expect @prop_loss_n 11.52 11.54
+expect @wash_nm 1499.95 1500.12
+expect sim/flightmodel/forces/M_plug_acf 1474.95 1475.12
+set sim/flightmodel/position/true_airspeed 45
+set sim/flightmodel/engine/POINT_thrust[0] 710
+set sim/cockpit2/controls/flap_system_deploy_ratio 1
+wait 0.2
+expect @wash_nm 0 0
+expect sim/flightmodel/forces/M_plug_acf -25 -25
+set sim/cockpit2/controls/flap_system_deploy_ratio 0
+wait 0.2
+expect @prop_loss_n 10.64 10.66
+expect @wash_nm 769.20 769.37
+set sim/time/paused 1
+set sim/flightmodel/forces/M_plug_acf -25
+wait 0.2
+expect sim/flightmodel/forces/M_plug_acf -25 -25
+set sim/time/paused 0
+wait 0.2
+expect sim/flightmodel/forces/M_plug_acf 744.2 744.37
+set sim/operation/prefs/replay_mode 1
+wait 0.2
+expect @wash_nm 0 0
+expect @prop_loss_n 0 0
+expect sim/flightmodel/forces/M_plug_acf -25 -25
+set sim/operation/prefs/replay_mode 0
+wait 0.2
+expect @wash_nm 769.20 769.37
+set @enabled 0
+wait 0.2
+expect @wash_nm 0 0
+expect @prop_loss_n 0 0
+expect sim/flightmodel/forces/M_plug_acf -25 -25
+""")
+label = f"[SR20 G6] Field Edition {VERSION // 100}.{VERSION % 100:02d} loaded"
+if label not in (args.out / "wash/Log.txt").read_text(encoding="utf8"):
+    raise RuntimeError("Startup log does not identify the tested plugin version")
 run("governor_faults", """
 wait 0.2
 set sim/operation/failures/rel_prpcrs0 6
@@ -517,7 +787,7 @@ wait 1
 expect @backup 2 2
 expect @m1_volts 0 0
 expect @ess_volts 23 25
-expect @bat2_minutes 30 120
+expect @bat2_minutes 30 32
 set sim/cockpit2/electrical/battery_on[0] 1
 set sim/cockpit2/electrical/generator_on[0] 1
 set sim/cockpit2/electrical/generator_on[1] 1

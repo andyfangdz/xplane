@@ -127,7 +127,13 @@ class Result:
                     continue
                 text, (x, y) = c["args"]["text"], c["args"]["anchor"]
                 if len(text) == 1 and run and run[1] == y and 0 < x - run[0] < 25:
-                    out[-1] += (" " if x - run[0] > 15 else "") + text
+                    # CAS uses the 11-texel strike at 9–10 texel pitch.
+                    # A fitted word break can be just 13 texels between
+                    # glyph origins after rounding. Keep the old cutoff
+                    # for other gauges and larger lettering.
+                    fitted = c["args"].get("spacing") == 11 and run[0] >= 880
+                    word = x - run[0] > (12 if fitted else 15)
+                    out[-1] += (" " if word else "") + text
                 else:
                     out.append(text)
                 run = (x, y) if len(text) == 1 else None

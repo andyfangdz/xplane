@@ -16,8 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import breaker_panel  # noqa: E402
 
 FAIL = "sim/operation/failures/rel_"
-FLAGS = ("adc_comp auto_servos batter0 batter1 clights com1 com2 dme ele_fuepmp0 esys esys2 esys3 "
-         "FF_ind0 flap_act fuepmp0 g_arthorz g_fuel g_gea g_gia1 g_gia2 g_mfd g_pfd genera0 genera1 "
+FLAGS = ("adc_comp adc_comp_2 auto_servos batter0 batter1 clights com1 com2 dme ele_fuepmp0 esys esys2 esys3 "
+         "FF_ind0 flap_act fuepmp0 g_arthorz g_arthorz_2 g_fuel g_gea g_gia1 g_gia2 g_mfd g_pfd genera0 genera1 "
          "HVAC ice_pitot_heat1 lites_ins lites_land lites_nav lites_strobe marker otto stall_warn "
          "startr0 trim_ail trim_elv xpndr ss_ahz ss_alt ss_asi").split()
 EQUIPMENT = ("conv_lights cabin_fan mfd_fan pfd_fan evs usb ice_light keypads audio datalink "
@@ -47,12 +47,14 @@ COLD = {
 
 # What pulling each breaker changes in that state: X-Plane failure flags at 6,
 # plugin datarefs at the value shown. Everything not listed must stay put.
-# Measured in the simulator on 1.24 trial k124a (breaker_card.py), 47 pulls.
+# Based on 47 pulls in 1.24 k124a, with independent ADAHRS in 1.39F.
 DARK = {k: 0 for k in ("audio_powered", "datalink_powered", "traffic_powered")}
 TABLE = {
     "ac_compr": {"HVAC": 6}, "ac_cond": {"HVAC": 6}, "cabin_air": {"HVAC": 6},
     "cabin_fan": {"HVAC": 6, "cabin_fan_powered": 0},
-    "adahrs1": {}, "adahrs2": {}, "alt1": {}, "alt2": {}, "ess_power": {}, "starter": {},
+    "adahrs1": {"adc_comp": 6, "g_arthorz": 6},
+    "adahrs2": {"adc_comp_2": 6, "g_arthorz_2": 6},
+    "alt1": {}, "alt2": {}, "ess_power": {}, "starter": {},
     "mfd_a": {}, "mfd_b": {}, "pfd_a": {}, "pfd_b": {}, "stby_a": {}, "stby_b": {},
     "ap_servos": {"auto_servos": 6},
     "audio": {"marker": 6, "audio_powered": 0},
@@ -98,6 +100,7 @@ def keys():
 def scenarios(host):
     one_at_a_time(host)
     two_feeds(host)
+    split_sensors(host)
     whole_bus(host)
     pilot_failure(host)
     several(host)
@@ -120,10 +123,9 @@ def one_at_a_time(host):
 
 
 def two_feeds(host):
-    # PFD, MFD, ADAHRS (sim: one AHRS flag for both) and the standby need both feeds out.
+    # The displays and standby lose aircraft power only with both feeds out.
     script = SETTLE
-    for a, b, flags in (("pfd_a", "pfd_b", {"g_pfd": 6}), ("mfd_a", "mfd_b", {"g_mfd": 6}),
-                        ("adahrs1", "adahrs2", {"g_arthorz": 6, "adc_comp": 6})):
+    for a, b, flags in (("pfd_a", "pfd_b", {"g_pfd": 6}), ("mfd_a", "mfd_b", {"g_mfd": 6})):
         script += f"cmd @cb_{a}\nwait 1\n" + expect_all(REST)
         script += f"cmd @cb_{b}\nwait 1\n" + expect_all(state(flags))
         script += "cmd @cb_reset\nwait 1\n" + expect_all(REST)
@@ -137,6 +139,22 @@ wait 7
 expect @standby_on_battery 0 0
 """
     host.run("two_feed_units", script, seeds=COLD)
+
+
+def split_sensors(host):
+    first, second = TABLE["adahrs1"], TABLE["adahrs2"]
+    script = SETTLE
+    for cb, flags in (("adahrs1", first), ("adahrs2", {**first, **second}),
+                      ("adahrs1", second), ("adahrs2", {})):
+        script += f"cmd @cb_{cb}\nwait 1\n" + expect_all(state(flags))
+    script += f"""set {FAIL}adc_comp 3
+set {FAIL}g_arthorz_2 6
+cmd @cb_adahrs1
+cmd @cb_adahrs2
+wait 1
+""" + expect_all(state({**first, **second, "adc_comp": 3}))
+    script += "cmd @cb_reset\nwait 1\n" + expect_all(state({"adc_comp": 3, "g_arthorz_2": 6}))
+    host.run("independent_sensors", script, seeds=COLD)
 
 
 def whole_bus(host):
