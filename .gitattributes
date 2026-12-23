@@ -25,6 +25,18 @@ tools/flight-test-harness/** -text whitespace=blank-at-eol,space-before-tab,cr-a
 docs/poweroff180/verification/** -text whitespace=blank-at-eol,space-before-tab,cr-at-eol
 skills/** -text whitespace=blank-at-eol,space-before-tab,cr-at-eol
 
+# The Field Edition package hashes Rust sources, including the shared X1000.
+# Reproduce the tested files regardless of the checkout's core.autocrlf.
+crates/sr20g6-core/**/*.rs text eol=lf
+crates/sr20g6-ui/**/*.rs text eol=lf
+plugins/sr20g6-field/**/*.rs text eol=lf
+crates/xplane-g1000/**/*.rs text eol=lf
+crates/xplane-g1000/examples/airport_diagram.rs text eol=crlf
+crates/xplane-g1000/src/c182/layout.rs text eol=crlf
+crates/xplane-g1000/src/lib.rs text eol=crlf
+crates/xplane-g1000/src/map.rs text eol=crlf
+crates/xplane-g1000/src/page.rs text eol=crlf
+
 tools/flight-test-harness/vendor/flight_test/power_off_180.py whitespace=blank-at-eol,space-before-tab,cr-at-eol,-blank-at-eof
 tools/flight-test-harness/vendor/flight_test/short_field.py whitespace=blank-at-eol,space-before-tab,cr-at-eol,-blank-at-eof
 tools/flight-test-harness/xpt/config.py whitespace=blank-at-eol,space-before-tab,cr-at-eol,-blank-at-eof

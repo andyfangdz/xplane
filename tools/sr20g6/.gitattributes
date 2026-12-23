@@ -1,0 +1,13 @@
+# Flight comparisons and field-build.json use the source bytes on disk.
+*.py text eol=lf
+*.ps1 text eol=lf
+*.csv text eol=lf
+*.lua text eol=lf
+*.rs text eol=lf
+*.cpp text eol=lf
+*.xps text eol=lf
+poh/README.md text eol=lf
+
+# Keep the line endings of the two original observers in the tested package.
+fuel_check.py text eol=crlf
+lean_check.py text eol=crlf
