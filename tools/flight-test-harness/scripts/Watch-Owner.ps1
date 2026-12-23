@@ -2,9 +2,12 @@ param([Parameter(Mandatory)][string]$RunDirectory)
 . "$PSScriptRoot/Session-Common.ps1"
 while($true){
  if(Test-Path -LiteralPath "$RunDirectory/restoration.json"){
-  if((Get-Content "$RunDirectory/restoration.json" -Raw|ConvertFrom-Json).restored){exit 0}
+  if((& "$PSScriptRoot/Read-SessionRecord.ps1" "$RunDirectory/restoration.json").restored){exit 0}
  }
- $m=Get-Content "$RunDirectory/session.json" -Raw|ConvertFrom-Json
+ $m=& "$PSScriptRoot/Read-SessionRecord.ps1" "$RunDirectory/session.json"
+ if(-not ($m.owner.pid -and $m.owner.start_time -and $m.owner.executable)){
+  throw 'Missing launcher identity in session record'
+ }
  if(-not (Test-ProcessIdentity $m.owner)){
   Write-Record "$RunDirectory/owner-loss.json" @{error='Launcher process ended before restoration';utc=[datetime]::UtcNow.ToString('o')}
   & "$PSScriptRoot/Restore-Session.ps1" -RunDirectory $RunDirectory

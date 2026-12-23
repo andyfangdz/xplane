@@ -183,6 +183,7 @@ try{
   if(-not $RecordVideo){$simArgs+='--no_sound'}
  }
  $simWindowStyle=if($VisibleSimulator){'Normal'}else{'Hidden'}
+ if($field -and $watch.HasExited){throw 'Owner monitor exited before Field launch. See watchdog-error.log'}
  $m.visible_simulator=$VisibleSimulator.IsPresent
  $m.launch_qpc=[Diagnostics.Stopwatch]::GetTimestamp()
  $m.launch_qpc_frequency=[Diagnostics.Stopwatch]::Frequency
@@ -196,6 +197,7 @@ try{
   $ready=$false
   while(-not (Test-Path -LiteralPath "$run/stop.request" -PathType Leaf)){
    if($sim.WaitForExit(1000)){throw "Simulator exited unexpectedly with code $($sim.ExitCode)"}
+   if($watch.HasExited){throw 'Owner monitor exited during Field session. See watchdog-error.log'}
    if($elapsed.Elapsed.TotalMinutes -ge 40){throw 'Field session exceeded its 40-minute limit'}
    if($ready){continue}
    if($elapsed.Elapsed.TotalSeconds -ge 240){throw 'Field simulator API did not stabilize within four minutes'}

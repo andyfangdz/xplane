@@ -36,6 +36,10 @@ Run `./Run-XPlaneTest.ps1 -Mode Field -Name XPT_Field_01 -ApiPort 8097` in a ded
 
 Create an empty `stop.request` in the run directory when the client has finished. The session times out after 40 minutes. Check `quit.json` for a clean exit and `restoration.json` for verified recovery. Flight outcomes belong to the trial records.
 
+Read live results by their specific card paths. Until restoration finishes, the run folder may contain the original scenery tree and links under `original-scenery`. A recursive scan of the whole run can hold a directory handle open across shutdown and block the return of that tree. Close the reader before invoking the recovery procedure below.
+
+The owner monitor retries a transient missing or busy session record for about one second during replacement. A malformed record still fails. The Field launcher checks the monitor before starting the simulator and throughout the session. If the monitor exits early, the launcher ends the run and attempts normal recovery. Inspect `watchdog-error.log`, `runner-error.json` and the restoration evidence before another run.
+
 ## Observe and cancel
 
 The worker publishes `status.json` atomically and appends phase changes to `events.jsonl`. Its read-only browser status URL appears in `worker.log` and `status.json`. The server binds only to loopback and exposes `/status` and `/events`; it cannot operate the aircraft or read arbitrary files.
