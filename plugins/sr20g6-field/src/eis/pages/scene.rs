@@ -93,6 +93,39 @@ pub(crate) struct Graduations {
     pub thickness: f32,
 }
 
+/// Preserve the bitmap strike. Where a line is tight, take the slack
+/// from word spacing first. Positions remain whole display texels at paint.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Spacing {
+    letter: f32,
+    blank: f32,
+}
+
+impl Spacing {
+    /// Advance between successive glyph origins, including the blanks.
+    pub(super) fn fit(text: &str, pitch: f32, span: f32) -> Self {
+        let blanks = text.matches(' ').count() as f32;
+        let gaps = text.chars().count().saturating_sub(1) as f32 - blanks;
+        let blank = ((span - pitch * gaps) / blanks.max(1.)).clamp(4., pitch);
+        let letter = ((span - blank * blanks) / gaps.max(1.)).min(pitch);
+        Self { letter, blank }
+    }
+
+    fn advance(self, ch: char) -> f32 {
+        if ch == ' ' { self.blank } else { self.letter }
+    }
+
+    #[cfg(test)]
+    pub(super) fn span(self, text: &str) -> f32 {
+        text.chars()
+            .rev()
+            .skip(1)
+            .map(|ch| self.advance(ch))
+            .sum::<f32>()
+            .round()
+    }
+}
+
 /// One drawing operation.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Shape {
@@ -112,13 +145,12 @@ pub(crate) enum Shape {
         text: String,
         vertical: bool,
     },
-    /// A run of text from its left edge with each character `pitch` after the
-    /// last, for lettering set closer than the strike's own advance.
+    /// A run of text from its left edge with adjustable spacing.
     Spaced {
         x: f32,
         y: f32,
         size: FontSize,
-        pitch: f32,
+        spacing: Spacing,
         text: String,
     },
     /// A bar rising from `positions[0]` to the value on a vertical scale.
@@ -209,20 +241,22 @@ impl Scene {
                     x,
                     y,
                     size,
-                    pitch,
+                    spacing,
                     text,
                 } => {
-                    for (i, (at, ch)) in text.char_indices().enumerate() {
+                    let mut left = *x;
+                    for (at, ch) in text.char_indices() {
                         if ch != ' ' {
                             font.text(
                                 &draw.painter,
-                                draw.point([x + i as f32 * pitch, *y]),
+                                draw.point([left, *y]),
                                 *size,
                                 TextAlign::Left,
                                 &text[at..at + ch.len_utf8()],
                                 color(ink),
                             );
                         }
+                        left += spacing.advance(ch);
                     }
                 }
                 Shape::Column {

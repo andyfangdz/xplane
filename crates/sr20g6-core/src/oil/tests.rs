@@ -1,5 +1,45 @@
 use super::*;
 
+#[test]
+fn cold_pressure_falls_with_temperature_and_survives_a_pump_failure() {
+    let psi = |c: f64| cold_pressure(66., 1600., c * 1.8 + 32.);
+    for (c, observed) in [(17., 102.), (19., 100.), (23., 96.), (28., 91.)] {
+        assert!((psi(c) - observed).abs() < 1.);
+    }
+    assert_eq!(psi(-40.), psi(15.));
+    assert_eq!(psi(85.), 66.);
+    assert_eq!(psi(110.), 66.);
+    assert!(cold_pressure(66., 1000., 59.) < psi(15.));
+    assert_eq!(cold_pressure(66., 500., 59.), 66.);
+    let oil = OilSystem {
+        gallery: 0.5,
+        ..OilSystem::default()
+    };
+    assert_eq!(oil.pressure(psi(15.), 0.), 0.);
+    assert_eq!(oil.pressure(psi(15.), 0.25), psi(15.) / 8.);
+}
+
+#[test]
+fn cold_pressure_is_monotone_and_preserves_failures() {
+    for rpm in [0., 550., 900., 1500., 2700.] {
+        for oil_f in [0., 59., 108., 170., 235.] {
+            let mut previous = -1.;
+            for i in 0..=1400 {
+                let native = f64::from(i) / 10.;
+                let value = cold_pressure(native, rpm, oil_f);
+                assert!(value >= previous);
+                assert!(value >= native);
+                if native <= 55. || native >= 115. {
+                    assert_eq!(value, native);
+                }
+                previous = value;
+            }
+        }
+    }
+    assert!(cold_pressure(f64::NAN, 1700., 59.).is_nan());
+    assert_eq!(cold_pressure(70., 2000., f64::NAN), 70.);
+}
+
 fn cruise(power_pct: f64, starvation: f64, pump_failed: bool) -> OilSample {
     OilSample {
         running: true,

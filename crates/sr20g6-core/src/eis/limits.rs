@@ -210,13 +210,13 @@ pub fn oil_pressure_arc(psi: f64) -> Band {
 #[allow(clippy::manual_range_contains)]
 pub fn oil_pressure(psi: f64, engine_rpm: f64) -> Band {
     // 2-9 footnote b gives the strict RPM condition for the low caution.
-    if psi >= 25.0 && psi < OIL_PRESSURE_SCALE.green_low {
-        if !engine_rpm.is_finite() || engine_rpm < 0.0 {
-            return Band::Invalid;
-        }
-        if engine_rpm <= 1000.0 {
-            return Band::White;
-        }
+    // Only the low caution depends on RPM. A failed tachometer must
+    // not flag a healthy oil pressure transducer or suppress warnings.
+    if psi >= 25.0
+        && psi < OIL_PRESSURE_SCALE.green_low
+        && (!engine_rpm.is_finite() || engine_rpm <= 1000.0)
+    {
+        return Band::White;
     }
     oil_pressure_arc(psi)
 }

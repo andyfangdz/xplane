@@ -160,6 +160,8 @@ pub struct Effects {
     pub roughness: f64,
     /// Fraction of power lost.
     pub power_loss: f64,
+    /// Contribution from accumulated deposits alone, before wear and failures.
+    pub deposit_loss: f64,
     /// Fraction of normal oil delivery.
     pub oil_supply: f64,
     /// Oil starvation, 0..1.
@@ -179,6 +181,7 @@ impl Default for Effects {
         Self {
             roughness: 0.0,
             power_loss: 0.0,
+            deposit_loss: 0.0,
             oil_supply: 1.0,
             starvation: 0.0,
             oil_low: false,
@@ -291,9 +294,9 @@ pub fn step(c: &mut Condition, s: &EngineSample, dt_s: f64) -> Effects {
     out.roughness = unit((c.fouling - start) / (1.0 - start)) * (1.0 - 0.5 * power);
     // Starvation no longer takes power at once: the oil system turns it
     // into damage, roughness, power loss and seizure over minutes.
-    out.power_loss = (if s.single_mag { 0.14 } else { 0.05 }) * out.roughness
-        + 0.03 * unit((c.wear - 0.1) / 0.9)
-        + 0.22 * unit((c.wear - 0.7) / 0.3);
+    out.deposit_loss = (if s.single_mag { 0.14 } else { 0.05 }) * out.roughness;
+    out.power_loss =
+        out.deposit_loss + 0.03 * unit((c.wear - 0.1) / 0.9) + 0.22 * unit((c.wear - 0.7) / 0.3);
     out
 }
 

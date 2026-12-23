@@ -4,6 +4,7 @@
 //! the X-Plane SDK, so each is tested on its own.
 #![forbid(unsafe_code)]
 
+pub mod afcs;
 pub mod airspeed;
 pub mod alerts;
 pub mod book;

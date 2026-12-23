@@ -37,6 +37,8 @@ pub const BARO_UP: u32 = 131;
 pub const BARO_SYNC: u32 = 132;
 /// First cabin air outlet.
 pub const OUTLET: u32 = 140;
+/// Cabin recirculation switch.
+pub const RECIRC: u32 = OUTLET + 4;
 /// Acknowledge the crew alerts, or open and close the Alerts window.
 pub const CAS_ACK: u32 = 150;
 /// First practice fault, by message number in the alerting table.
@@ -358,6 +360,23 @@ fn ramp(rt: &Runtime, body: &mut Vec<Block>, footer: &mut Vec<Block>) {
     });
 }
 
+fn practice(rt: &Runtime, range: std::ops::Range<usize>, enabled: bool) -> Block {
+    Block::Controls {
+        columns: range.len(),
+        items: range
+            .map(|i| {
+                let selected = rt.electrics.fault[i] != 0.0;
+                let tone = if selected { Tone::Amber } else { Tone::White };
+                Some(
+                    Control::new(FAULT + i as u32, text(FAULT_LABEL[i], tone))
+                        .selected(selected)
+                        .enabled(enabled),
+                )
+            })
+            .collect(),
+    }
+}
+
 fn buses_panel(rt: &Runtime, body: &mut Vec<Block>) {
     let sim = &*rt.sim;
     let el = &rt.electrics;
@@ -411,7 +430,7 @@ fn buses_panel(rt: &Runtime, body: &mut Vec<Block>) {
         };
         rows[3].push(text(
             if el.reserve_min[i] >= 0.0 {
-                format!("{contact}   {} min left", fixed(el.reserve_min[i], 0))
+                format!("{contact}   ~{} min", fixed(el.reserve_min[i], 0))
             } else {
                 contact.to_owned()
             },
@@ -488,31 +507,7 @@ fn buses_panel(rt: &Runtime, body: &mut Vec<Block>) {
     });
     body.push(Block::Gap);
     body.push(heading("PRACTICE FAULTS     /     Select to set or clear"));
-    let faults = FAULT_LABEL
-        .into_iter()
-        .enumerate()
-        .map(|(i, label)| {
-            Some(
-                Control::new(
-                    FAULT + i as u32,
-                    text(
-                        label,
-                        if el.fault[i] != 0.0 {
-                            Tone::Amber
-                        } else {
-                            Tone::White
-                        },
-                    ),
-                )
-                .selected(el.fault[i] != 0.0)
-                .enabled(enabled),
-            )
-        })
-        .collect();
-    body.push(Block::Controls {
-        columns: FAULT_LABEL.len(),
-        items: faults,
-    });
+    body.push(practice(rt, 0..electrics::Fault::Gps1 as usize, enabled));
     let parts = el
         .parts
         .iter()
@@ -701,6 +696,9 @@ fn guidance(rt: &Runtime, body: &mut Vec<Block>) {
         rows,
     });
     body.push(Block::Gap);
+    body.push(heading(
+        "GPS RECEIVERS     /     Select a fault to set or clear",
+    ));
     let mask = if rt.eis.registered != 0.0 {
         rt.eis.gps_sources as i32
     } else {
@@ -724,6 +722,7 @@ fn guidance(rt: &Runtime, body: &mut Vec<Block>) {
             "Failed"
         }
     };
+    let lost = rt.eis.gps_solution == 0.0 && mask >= 0;
     let to_from = match from {
         1 => "TO",
         2 => "FROM",
@@ -739,22 +738,20 @@ fn guidance(rt: &Runtime, body: &mut Vec<Block>) {
                 Tone::Amber
             },
         ),
-        text(
-            format!("CDI   {phase_label}     GPS 1   {to_from}"),
-            Tone::Grey,
-        ),
+        if lost {
+            text(format!("CDI   {phase_label}     GPS NAV LOST"), Tone::Amber)
+        } else {
+            text(
+                format!("CDI   {phase_label}     GPS   {to_from}"),
+                Tone::Grey,
+            )
+        },
     ]));
-    body.push(if mask == 0 {
-        one(
-            "Both GPS paths failed. Verify native annunciations. DR unknown.",
-            Tone::Amber,
-        )
-    } else {
-        one(
-            "Receiver faults only. Check position integrity on the flight displays.",
-            Tone::Grey,
-        )
-    });
+    body.push(practice(
+        rt,
+        electrics::Fault::Gps1 as usize..FAULT_LABEL.len(),
+        electrics::usable(rt) && rt.eis.registered != 0.0,
+    ));
     body.push(Block::Gap);
     body.push(heading("WEIGHT REFERENCES     /     estimated KIAS"));
     body.push(line(vec![
@@ -770,7 +767,18 @@ fn guidance(rt: &Runtime, body: &mut Vec<Block>) {
         },
     ]));
     body.push(Block::Note(text(
-        "Native bugs remain fixed. ESP force intervention is not installed.",
+        match rt.instruments.bank_scale {
+            sr20g6_core::afcs::esp::BankScale::Hidden => "Native speed bugs. No ESP roll marks.",
+            sr20g6_core::afcs::esp::BankScale::Ready => {
+                "Native speed bugs. ESP roll limits 45° L / 45° R."
+            }
+            sr20g6_core::afcs::esp::BankScale::Left => {
+                "Native speed bugs. ESP roll limits 30° L / 45° R."
+            }
+            sr20g6_core::afcs::esp::BankScale::Right => {
+                "Native speed bugs. ESP roll limits 45° L / 30° R."
+            }
+        },
         Tone::Grey,
     )));
 }
@@ -790,7 +798,7 @@ fn engine_log(rt: &Runtime, body: &mut Vec<Block>) {
         format!(
             "{} RPM      {} inHg      {} GPH      {} psi fuel",
             fixed(f.rpm, 0),
-            fixed(f.map_inhg, 1),
+            fixed(f.indicated_map_inhg(), 1),
             fixed(f.gph, 1),
             fixed(f.fuel_pressure, 1)
         ),
@@ -1062,12 +1070,12 @@ fn crew_alerts(rt: &Runtime, enabled: bool, body: &mut Vec<Block>) {
                 cas.count(Level::Warning),
                 cas.count(Level::Caution),
                 cas.count(Level::Advisory),
-                cas.unacked()
+                cas.pending_count()
             ),
             Tone::White,
         )),
     ));
-    let rows: Vec<Vec<Text>> = if cas.lines().is_empty() {
+    let rows: Vec<Vec<Text>> = if !cas.has_alerts() {
         vec![vec![text("No messages", Tone::Grey)]]
     } else {
         cas.lines()
@@ -1081,6 +1089,22 @@ fn crew_alerts(rt: &Runtime, enabled: bool, body: &mut Vec<Block>) {
                     text(e.sentence(), Tone::Grey),
                 ]
             })
+            .chain(cas.messages().iter().map(|m| {
+                let status = if !m.active {
+                    "cleared"
+                } else if m.acked {
+                    "seen"
+                } else {
+                    "NEW"
+                };
+                let tone = if m.active { Tone::White } else { Tone::Grey };
+                vec![
+                    text(m.id.title(), tone),
+                    text("MESSAGE", tone),
+                    text(status, tone),
+                    text(m.id.detail(), Tone::Grey),
+                ]
+            }))
             .collect()
     };
     body.push(Block::Table {
@@ -1091,9 +1115,9 @@ fn crew_alerts(rt: &Runtime, enabled: bool, body: &mut Vec<Block>) {
     let ack = Control::new(
         CAS_ACK,
         text(
-            if level.is_some() {
+            if level.is_some() || cas.message_pending() {
                 format!("Acknowledge {}", label.to_lowercase())
-            } else if cas.window {
+            } else if cas.any_window() {
                 "Close Alerts window".to_owned()
             } else {
                 "Open Alerts window".to_owned()
@@ -1224,40 +1248,63 @@ fn alert_list(rt: &Runtime, body: &mut Vec<Block>) {
     }
     body.push(Block::Gap);
     body.push(heading("CABIN AIR"));
+    let cabin = &s.cabin;
+    let air = if !cabin.powered {
+        "Controls off"
+    } else if cabin.recirc {
+        "Recirculate"
+    } else if cabin.blower == 0.0 {
+        "Ram air"
+    } else {
+        "Fresh air"
+    };
     body.push(one(
         format!(
-            "Blower  {} / 3     Heat valve  {}%     A/C  {}",
-            fixed(s.blower, 0),
-            fixed(100.0 * s.hot_air, 0),
-            if s.aircon != 0.0 { "ON" } else { "OFF" }
+            "Blower  {} / 3    Heat  {}%    A/C  {}    {}",
+            fixed(cabin.blower, 0),
+            fixed(100.0 * cabin.hot, 0),
+            if cabin.ac { "ON" } else { "OFF" },
+            air
         ),
         Tone::White,
     ));
-    const ROUTES: [&str; 4] = ["Panel", "Floor", "Split", "Defrost"];
+    const ROUTES: [&str; 5] = ["Panel", "Panel + feet", "All three", "Defrost", "Recirc"];
     body.push(Block::Controls {
-        columns: 4,
+        columns: 5,
         items: ROUTES
             .into_iter()
             .enumerate()
             .map(|(i, route)| {
-                let chosen = s.outlet == i as f64;
+                let id = OUTLET + i as u32;
+                let (chosen, usable) = if id == RECIRC {
+                    (cabin.recirc, cabin.can_recirc)
+                } else {
+                    (cabin.outlet as usize == i, cabin.powered)
+                };
                 Some(
                     Control::new(
-                        OUTLET + i as u32,
-                        text(route, if chosen { Tone::Cyan } else { Tone::Grey }),
+                        id,
+                        text(
+                            route,
+                            if chosen && usable {
+                                Tone::Cyan
+                            } else {
+                                Tone::Grey
+                            },
+                        ),
                     )
                     .selected(chosen)
-                    .enabled(enabled),
+                    .enabled(enabled && usable),
                 )
             })
             .collect(),
     });
+    let valve = |open| if open { "open" } else { "closed" };
     body.push(one(
         format!(
-            "Airflow    Panel {}%     Floor {}%     Defrost {}%",
-            fixed(100.0 * s.delivered[0], 0),
-            fixed(100.0 * s.delivered[1], 0),
-            fixed(100.0 * s.delivered[3], 0)
+            "Floor valve  {}     Windshield valve  {}",
+            valve(cabin.floor()),
+            valve(cabin.windshield())
         ),
         Tone::Grey,
     ));
@@ -1392,7 +1439,7 @@ pub fn apply(rt: &mut Runtime, action: view::Action) {
                 }
             }
         }
-        _ if (OUTLET..OUTLET + 4).contains(&id) => rt.study.outlet = f64::from(id - OUTLET),
+        OUTLET..=RECIRC => operate(rt, super::cabin::FIRST + (id - OUTLET) as i32),
         _ => {}
     }
 }

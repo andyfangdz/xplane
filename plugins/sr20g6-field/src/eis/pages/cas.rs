@@ -13,6 +13,7 @@
 use super::{
     Composition,
     display::{Align, BLACK, Pen, advance},
+    scene::Spacing,
 };
 use crate::runtime::Runtime;
 use sr20g6_core::{
@@ -21,7 +22,7 @@ use sr20g6_core::{
 };
 
 /// Message window edges: left, right and foot.
-const LEFT: f32 = 869.0;
+pub(super) const LEFT: f32 = 880.0;
 const RIGHT: f32 = 1024.0;
 const BOTTOM: f32 = 484.0;
 /// One message line.
@@ -32,9 +33,13 @@ pub(super) const MAX_LINES: usize = 22;
 /// the line spacing of the Alerts window.
 const MEDIUM: i32 = 11;
 const LINE: f32 = 24.0;
-/// Character spacing in the message window. Garmin's is 9.8, which lets the
-/// longest message clear the vertical speed pointer.
-const PITCH: f32 = 10.0;
+/// The pointer ends at 878. Allow two texels beyond its outline, then
+/// leave a clear inset on both sides even for FLAPS OVERSPEED.
+pub(super) const WIDTH: u16 = (RIGHT - LEFT) as u16;
+const INSET: f32 = 2.;
+pub(super) fn spacing(text: &str) -> Spacing {
+    Spacing::fit(text, 10., RIGHT - LEFT - 2. * INSET - MEDIUM as f32)
+}
 /// Small strike advance, for the softkey.
 const SMALL: i32 = 8;
 /// The ALERTS softkey: the twelfth key of the softkey row.
@@ -102,29 +107,33 @@ pub(super) fn window_top(lines: &[Entry]) -> f32 {
 /// Draw the window, the softkey and, when open, the Alerts window onto a
 /// composition, and list the rectangles to copy. With no message everything
 /// is left to the simulator, its own ALERTS softkey included.
-pub(super) fn draw(c: &mut Composition, rt: &Runtime, flash_seconds: f64) {
+pub(super) fn draw(c: &mut Composition, rt: &Runtime, pilot: bool, flash_seconds: f64) {
     let cas = &rt.cas.cas;
     let lines = cas.lines();
-    if lines.is_empty() {
+    if !cas.has_alerts() {
         return;
     }
     let top = window_top(lines);
     let mut p = Pen::new(&mut c.cas, flash_seconds);
     p.live(|p| {
-        messages(p, cas, top);
+        if !lines.is_empty() {
+            messages(p, cas, top);
+        }
         softkey(p, cas);
-        if cas.window {
-            alerts_window(p, cas);
+        if cas.window_on(pilot) {
+            alerts_window(p, cas, pilot);
         }
     });
-    c.extra.push([
-        LEFT as u16,
-        top.floor() as u16,
-        RIGHT as u16,
-        BOTTOM as u16 + 1,
-    ]);
+    if !lines.is_empty() {
+        c.extra.push([
+            LEFT as u16,
+            top.floor() as u16,
+            RIGHT as u16,
+            BOTTOM as u16 + 1,
+        ]);
+    }
     c.extra.push(SOFTKEY);
-    if cas.window {
+    if cas.window_on(pilot) {
         c.extra.push(ALERTS);
     }
 }
@@ -148,7 +157,14 @@ fn messages(p: &mut Pen, cas: &Cas, top: f32) {
         } else {
             ink(e.level)
         };
-        p.spaced(LEFT + 3.0, y + 15.0, MEDIUM, PITCH, color, e.text());
+        p.spaced(
+            LEFT + INSET,
+            y + 15.0,
+            MEDIUM,
+            spacing(e.text()),
+            color,
+            e.text(),
+        );
         y += ROW;
     }
 }
@@ -201,21 +217,32 @@ fn first_shown(heights: &[f32], cursor: usize, space: f32) -> usize {
 
 /// The Alerts window: each message's name and a sentence, in list order, the
 /// name under the cursor inverted.
-fn alerts_window(p: &mut Pen, cas: &Cas) {
+fn alerts_window(p: &mut Pen, cas: &Cas, pilot: bool) {
     let [l, t, r, b] = ALERTS.map(f32::from);
     p.rect(l, t, r, b, BLACK);
     outline(p, [l + 0.5, t + 0.5, r - 0.5, b - 0.5], WHITE);
     p.label((l + r) / 2.0, t + 17.0, MEDIUM, CYAN, "ALERTS");
     p.rect(l + 4.0, t + 20.0, r - 4.0, t + 21.0, WHITE);
 
-    let lines = cas.lines();
-    let text: Vec<Vec<String>> = lines
+    let lines: Vec<_> = cas
+        .lines()
         .iter()
-        .map(|e| wrap(&format!("{} - {}", e.text(), e.sentence()), COLUMNS))
+        .map(|e| (e.text(), e.sentence(), WHITE))
+        .chain(cas.messages().iter().map(|m| {
+            (
+                m.id.title(),
+                m.id.detail(),
+                if m.active { WHITE } else { RULE },
+            )
+        }))
+        .collect();
+    let text: Vec<_> = lines
+        .iter()
+        .map(|(name, detail, _)| wrap(&format!("{name} - {detail}"), COLUMNS))
         .collect();
     let heights: Vec<f32> = text.iter().map(|t| entry_height(t.len())).collect();
     let (top, foot) = (t + 21.0, b - 3.0);
-    let cursor = cas.cursor();
+    let cursor = cas.cursor_on(pilot);
     let first = first_shown(&heights, cursor, foot - top);
     let left = l + 5.0;
     let right = left + advance(MEDIUM, &" ".repeat(COLUMNS));
@@ -227,16 +254,16 @@ fn alerts_window(p: &mut Pen, cas: &Cas) {
         }
         for (n, line) in text[i].iter().enumerate() {
             let baseline = y + 20.0 + n as f32 * LINE;
-            p.text_at(left, baseline, MEDIUM, WHITE, line, Align::Left);
+            let (name, _, color) = lines[i];
+            p.text_at(left, baseline, MEDIUM, color, line, Align::Left);
             if n == 0 && i == cursor {
-                let name = lines[i].text();
                 let end = left + advance(MEDIUM, name);
                 p.rect(
                     left - 1.0,
                     baseline - 16.0,
                     end + 1.0,
                     baseline + 4.0,
-                    WHITE,
+                    color,
                 );
                 p.text_at(left, baseline, MEDIUM, BLACK, name, Align::Left);
             }
@@ -291,7 +318,7 @@ mod tests {
         for _ in 0..3 {
             cas.press(); // the caution, the advisory, the window closed
         }
-        assert!(!cas.window);
+        assert!(!cas.any_window());
         s.co = 3.0;
         s.alt = [2.0, 0.0];
         cas.update(0.1, &s);
@@ -324,16 +351,17 @@ mod tests {
         assert_eq!(c.extra[1], SOFTKEY);
         // Beside the lower altimeter, its foot level with the barometric
         // setting, clear of the simulator's windows below.
-        assert_eq!(c.extra[0], [869, 401, 1024, 485]);
+        assert_eq!(c.extra[0], [880, 401, 1024, 485]);
         assert!(c.extra[0][3] < ALERTS[1]);
         assert!(rt.cas.on_pfd);
         assert_eq!(rt.cas.draws, 1.0);
         let c = render(&mut rt, true, View::BackupStrip).unwrap();
         assert_eq!(c.extra.len(), 2);
-        // Not on the multifunction display while the pilot display works.
+        // Both reversionary GDUs annunciate and share acknowledgements.
         rt.cas.display = [true, true];
         let c = render(&mut rt, false, View::BackupStrip).unwrap();
-        assert!(c.extra.is_empty());
+        assert_eq!(c.extra.len(), 2);
+        assert!(texts(&c).iter().any(|x| x == "WARNING"));
         let c = render(&mut rt, false, View::Engine).unwrap();
         assert!(c.extra.is_empty());
         // The multifunction display alone carries it.
@@ -343,6 +371,29 @@ mod tests {
         // The stock display gives the softkey back.
         assert!(render(&mut rt, true, View::Stock).is_none());
         assert!(!rt.cas.on_pfd);
+    }
+
+    #[test]
+    fn a_message_only_adds_the_lower_list_on_the_selected_gdu() {
+        let (mut rt, _) = testing::runtime();
+        let mut state = Sample::default();
+        rt.cas.cas.update(1.0, &state);
+        state.faults.gps[0] = true;
+        rt.cas.cas.update(0.1, &state);
+        for pilot in [true, false] {
+            let c = render(&mut rt, pilot, View::BackupStrip).unwrap();
+            assert_eq!(c.extra, [SOFTKEY]);
+            assert_eq!(texts(&c), ["MESSAGE"]);
+        }
+        rt.cas.cas.press_on(false);
+        let p = render(&mut rt, true, View::BackupStrip).unwrap();
+        let m = render(&mut rt, false, View::BackupStrip).unwrap();
+        assert_eq!(p.extra, [SOFTKEY]);
+        assert_eq!(texts(&p), ["ALERTS"]);
+        assert_eq!(m.extra, [SOFTKEY, ALERTS]);
+        assert!(texts(&m).iter().any(|s| s.starts_with("GPS1 SERVICE -")));
+        render(&mut rt, false, View::Compact);
+        assert!(!rt.cas.cas.any_window());
     }
 
     #[test]
@@ -358,7 +409,7 @@ mod tests {
         for _ in 0..2 {
             rt.cas.cas.press();
         }
-        assert!(rt.cas.cas.window && rt.cas.cas.unacked() == 0);
+        assert!(rt.cas.cas.any_window() && rt.cas.cas.unacked() == 0);
         let c = render(&mut rt, true, View::Power).unwrap();
         assert_eq!(c.extra[2], ALERTS);
         let t = texts(&c);
@@ -407,8 +458,9 @@ mod tests {
         for id in Id::ALL {
             many.toggle_practice(id);
             // The longest message ends inside the display.
-            let width = 3.0 + PITCH * id.spec().text.len() as f32;
-            assert!(LEFT + width < RIGHT, "{}", id.spec().text);
+            let text = id.spec().text;
+            let edge = LEFT + INSET + spacing(text).span(text) + MEDIUM as f32;
+            assert!(edge <= RIGHT - INSET, "{text}");
         }
         many.update(0.1, &Sample::default());
         assert!(window_top(many.lines()) > 57.0, "clear of the title bar");
@@ -464,5 +516,15 @@ mod tests {
         }
         all.cas.cas.update(0.1, &Sample::default());
         save("all", &mut all, View::Power);
+        // The alerts nearest the full width of the window.
+        let mut long = busy();
+        long.cas.cas = Cas::default();
+        for id in Id::ALL {
+            if id.spec().text.len() >= 13 {
+                long.cas.cas.toggle_practice(id);
+            }
+        }
+        long.cas.cas.update(0.1, &Sample::default());
+        save("length", &mut long, View::Power);
     }
 }

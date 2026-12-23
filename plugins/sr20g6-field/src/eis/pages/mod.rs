@@ -14,7 +14,9 @@ mod electrical;
 mod fuel;
 mod graphics;
 mod scene;
+mod sensors;
 mod strip;
+mod system;
 mod wb_graph;
 mod wb_load;
 mod wb_page;
@@ -22,7 +24,10 @@ mod wb_page;
 pub use graphics::Graphics;
 pub use scene::Scene;
 
-use crate::{eis::logic, runtime::Runtime};
+use crate::{
+    eis::{Backup, logic},
+    runtime::Runtime,
+};
 use display::{BLACK, Band, Pen, limits};
 use sr20g6_core::eis::{View, target};
 
@@ -78,14 +83,11 @@ pub fn indications(rt: &Runtime, frame: &mut EngineFrame, lean: f64) {
             0xffffffff
         };
     };
-    channel(
-        0,
-        f.power_pct,
-        limits::power(f.power_pct),
-        e.bad_rpm || e.bad_map,
-    );
+    let pct = e.power_value(f.power_pct, e.bad_oat);
+    channel(0, pct, limits::power(pct), !e.power_available());
     channel(1, f.rpm, limits::rpm(f.rpm, &e.delays), e.bad_rpm);
-    channel(2, f.map_inhg, limits::manifold(f.map_inhg), e.bad_map);
+    let map = f.indicated_map_inhg();
+    channel(2, map, limits::manifold(map), e.bad_map);
     channel(
         3,
         f.gph,
@@ -150,6 +152,8 @@ pub fn indications(rt: &Runtime, frame: &mut EngineFrame, lean: f64) {
 pub enum Shown {
     /// The engine strip: beside the map, or the backup strip in reversion.
     Strip,
+    /// The compact system readout in reversion.
+    System,
     /// The fuel entry or weight-and-balance page, with the strip.
     Editor,
     /// The full engine page with the dial page.
@@ -162,7 +166,7 @@ impl Shown {
     /// The display rectangle the page covers: left, top, right, bottom.
     pub fn region(self) -> [u16; 4] {
         match self {
-            Self::Strip => [0, 57, 151, 742],
+            Self::Strip | Self::System => [0, 57, 151, 742],
             // The weight-and-balance title sits in the centre title band.
             Self::Editor => [0, 33, 1024, 768],
             Self::Engine => [0, 57, 1024, 768],
@@ -195,28 +199,55 @@ pub fn draw(rt: &mut Runtime, pilot: bool) -> Option<Composition> {
 /// [`draw`] for a view already chosen: the per-callback side effects, then
 /// the description from the runtime as they left it.
 fn render(rt: &mut Runtime, pilot: bool, view: View) -> Option<Composition> {
-    let here = cas_here(rt, pilot, view);
+    if view != View::BackupStrip {
+        logic::leave_backup(rt, pilot);
+    }
+    let here = crate::cas::shown_here(rt, pilot, view);
     if pilot {
         rt.cas.on_pfd = here;
     }
+    if !here && rt.cas.cas.window_on(pilot) {
+        rt.cas.cas.dismiss(pilot);
+    }
     let shown = decide(rt, pilot, view)?;
-    let mut c = compose(rt, shown);
+    let mut c = compose(rt, shown, !pilot && view == View::BackupStrip);
+    let submenu = rt.eis.submenu[usize::from(!pilot)];
+    if view == View::BackupStrip && submenu != Backup::Normal {
+        let mut p = Pen::new(&mut c.scene, rt.eis.flash_seconds);
+        p.softkey(1, "ENGINE", submenu == Backup::Engine);
+        p.softkey(2, "SYSTEM", submenu == Backup::System);
+        p.softkey(11, "BACK", false);
+        // The last key belongs to Alerts or another simulator window.
+        c.extra.push([0, 742, cas::SOFTKEY[0], 768]);
+    }
+    if !pilot && shown == Shown::Strip && logic::system_status(rt, view) {
+        status_fields(&mut c, rt.cas.ann_test);
+    }
+    if pilot || view == View::BackupStrip {
+        sensors::draw(&mut c, rt, pilot, view);
+    }
     if here {
-        cas::draw(&mut c, rt, rt.eis.flash_seconds);
+        cas::draw(&mut c, rt, pilot, rt.eis.flash_seconds);
         rt.cas.draws += 1.0;
     }
     Some(c)
 }
 
-/// Whether a display shows the crew alerting window: the pilot display in
-/// normal and reversionary mode, and the multifunction display in
-/// reversion when the pilot display is dark (POH 7).
-fn cas_here(rt: &Runtime, pilot: bool, view: View) -> bool {
-    match view {
-        View::Power => pilot,
-        View::BackupStrip => pilot || !rt.cas.display[0],
-        _ => false,
-    }
+/// Figure 1-7, 190-02183-03 Rev A. Only key 9 and the aircraft
+/// identification row. The full simulator description is too long
+/// for the native value cell. Keep the LRU list and database live.
+fn status_fields(c: &mut Composition, testing: bool) {
+    use display::{Align, BLACK, Pen};
+    use sr20g6_core::eis::{CYAN, WHITE};
+    const ROW: [u16; 4] = [629, 93, 992, 117];
+    const KEY: [u16; 4] = [683, 742, 768, 768];
+    let [l, t, r, b] = ROW.map(f32::from);
+    let mut p = Pen::new(&mut c.scene, 0.);
+    p.rect(l, t, r, b, BLACK);
+    p.text_at(l + 2., 111., 8, WHITE, "AIRFRAME", Align::Left);
+    p.text_at(r - 5., 111., 11, CYAN, "Cirrus SR20 G6", Align::Right);
+    p.softkey(9, "ANN TEST", testing);
+    c.extra.extend([ROW, KEY]);
 }
 
 /// The side effects of one display callback: cancel the editor or lean
@@ -244,8 +275,13 @@ fn decide(rt: &mut Runtime, pilot: bool, view: View) -> Option<Shown> {
     }
     // A fault can arrive after sampling, even while paused. Only invalidate
     // here; recovery waits for the flight loop.
-    if !pilot && rt.eis.gps_sources > 0.0 && logic::receiver_paths(rt) == 0 {
-        rt.eis.gps_sources = 0.0;
+    if (!pilot || view == View::BackupStrip)
+        && rt.eis.gps_solution > 0.0
+        && let gps = logic::receivers(rt)
+        && gps.solution == 0
+    {
+        rt.eis.gps_sources = f64::from(gps.paths);
+        rt.eis.gps_solution = 0.0;
         rt.eis.forecast = Default::default();
         rt.eis.stats.range = f64::NAN;
         rt.eis.stats.economy = f64::NAN;
@@ -258,7 +294,11 @@ fn decide(rt: &mut Runtime, pilot: bool, view: View) -> Option<Shown> {
         } else {
             rt.eis.backup_draws += 1.0;
         }
-        return Some(Shown::Strip);
+        return Some(if rt.eis.submenu[usize::from(!pilot)] == Backup::System {
+            Shown::System
+        } else {
+            Shown::Strip
+        });
     }
     if view == View::Compact && rt.eis.editor.stage == 0 {
         rt.eis.compact_draws += 1.0;
@@ -273,14 +313,16 @@ fn decide(rt: &mut Runtime, pilot: bool, view: View) -> Option<Shown> {
 }
 
 /// Describe a page from the runtime, without changing it.
-fn compose(rt: &Runtime, shown: Shown) -> Composition {
+fn compose(rt: &Runtime, shown: Shown, backup_mfd: bool) -> Composition {
     let e = &rt.eis;
-    let lean = if e.bad_gea || e.bad_flow || e.bad_map || e.bad_rpm || e.bad_adc || e.bad_oat {
+    let air = e.missing_air(backup_mfd);
+    let (bad_adc, bad_oat) = air;
+    let lean = if e.bad_gea || e.bad_flow || e.bad_map || e.bad_rpm || bad_adc || bad_oat {
         0.0
     } else {
         target(
             rt.flight.running != 0.0,
-            rt.flight.power_pct,
+            e.power_value(rt.flight.power_pct, bad_oat),
             &rt.flight.cruise,
         )
     };
@@ -288,12 +330,13 @@ fn compose(rt: &Runtime, shown: Shown) -> Composition {
     let mut p = Pen::new(&mut scene, e.flash_seconds);
     let mut dials = None;
     match shown {
+        Shown::System => system::draw(&mut p, rt, air),
         Shown::Power => strip::power_field(&mut p, rt),
-        Shown::Strip => strip::narrow(&mut p, rt, lean, &e.delays, false),
+        Shown::Strip => strip::narrow(&mut p, rt, lean, &e.delays, false, air),
         Shown::Editor => {
             p.rect(0.0, 57.0, 1024.0, 742.0, BLACK);
             p.softkey(1, "", false);
-            strip::narrow(&mut p, rt, lean, &e.delays, true);
+            strip::narrow(&mut p, rt, lean, &e.delays, true, air);
             if e.editor.stage == 1 {
                 fuel::draw_fuel(&mut p, &e.editor);
             } else {
@@ -333,7 +376,7 @@ fn engine_page(p: &mut Pen, rt: &Runtime) {
     display::air_data(p, rt);
     p.softkey(1, "ENGINE", true);
     p.softkey(4, "DCLTR", e.declutter);
-    if !e.bad_gea && !e.bad_egt && !e.bad_flow {
+    if e.assist_available() {
         p.softkey(6, "ASSIST", e.assist.on);
     }
     if logic::can_set_fuel(rt) {

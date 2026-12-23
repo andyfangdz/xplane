@@ -23,6 +23,27 @@ pub const SEIZE_S: f64 = 600.0;
 /// Oil temperature rise toward which full starvation at full power heads, F.
 pub const HOT_RISE_F: f64 = 90.0;
 
+/// Approximate the cold-oil pressure increment missing at a steady 1,600 RPM.
+/// The two slopes fit the warm-up in the WPR23FA027 engine data. Do not
+/// extrapolate to colder oil or beyond operating temperature. Ramp in with
+/// pump speed. Retain the original low and high failure indications. The
+/// result is monotone in native pressure even at the 37.52 psi maximum lift.
+///
+/// Apply before gallery fill and loss of supply. Never feed this indication
+/// back into the simulator or use it to decide if lubrication is adequate.
+pub fn cold_pressure(native: f64, rpm: f64, oil_f: f64) -> f64 {
+    if !(native + rpm + oil_f).is_finite() || !(55.0..115.0).contains(&native) {
+        return native;
+    }
+    let c = clamp((oil_f - 32.0) / 1.8, 15.0, 85.0);
+    let extra = 0.24 * (85.0 - c) + 0.74 * (43.0 - c).max(0.0);
+    let pump = clamp((rpm - 500.0) / 1000.0, 0.0, 1.0);
+    let blend = ((native - 55.0) / 10.0)
+        .min((115.0 - native) / 40.0)
+        .min(1.0);
+    native + extra * pump * blend
+}
+
 /// One reading for [`OilSystem::step`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OilSample {

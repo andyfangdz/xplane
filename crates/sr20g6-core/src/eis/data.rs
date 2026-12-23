@@ -3,6 +3,53 @@
 //! Garmin 190-02183-03 Rev A, fig. 3-5 and Fuel Statistics (pp. 269-270).
 //! Inputs are totalizer gallons, US gal/h and GPS groundspeed in knots.
 
+/// The totalizer only counts fuel while it receives engine data. X-Plane's
+/// cumulative counter continues to advance during an instrument outage.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Totalizer {
+    last: Option<Reading>,
+    interrupted: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Reading {
+    initial: f64,
+    raw: f64,
+    missed: f64,
+}
+
+impl Totalizer {
+    /// Return initial and indicated used fuel in gallons. An interrupted
+    /// link holds the last pair. On reacquisition exclude the gap, including
+    /// the first interval with no known rate. A native reset starts a new
+    /// count. Re-entering initial fuel alone preserves the count.
+    pub fn sample(&mut self, initial: f64, raw: f64, receiving: bool) -> (f64, f64) {
+        if !receiving {
+            self.interrupted = true;
+            return self
+                .last
+                .map_or((f64::NAN, f64::NAN), |r| (r.initial, r.raw - r.missed));
+        }
+        if !raw.is_finite() || raw < 0.0 || !initial.is_finite() || initial < 0.0 {
+            // A corrupt reading must not replace the stored pair. Keep a
+            // pending outage open until there is a usable sample.
+            return (f64::NAN, f64::NAN);
+        }
+        let missed = match self.last {
+            Some(r) if raw >= r.raw && self.interrupted => (raw - r.raw) + r.missed,
+            Some(r) if raw >= r.raw => r.missed,
+            _ => 0.0,
+        };
+        self.interrupted = false;
+        self.last = Some(Reading {
+            initial,
+            raw,
+            missed,
+        });
+        (initial, raw - missed)
+    }
+}
+
 /// Fuel statistics. Each value is NaN when it cannot be calculated.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Stats {
@@ -27,6 +74,20 @@ impl Default for Stats {
             range: f64::NAN,
             economy: f64::NAN,
         }
+    }
+}
+
+impl Stats {
+    /// Fuel at the end of the active route at present flow. A negative
+    /// figure indicates a shortfall. Missing inputs leave the field blank.
+    pub fn destination(&self, ete: f64, flow: f64) -> f64 {
+        if ete >= 0.0 && flow > 0.0 && self.hours.is_finite() {
+            let result = self.remaining - ete * flow;
+            if result.is_finite() {
+                return result;
+            }
+        }
+        f64::NAN
     }
 }
 

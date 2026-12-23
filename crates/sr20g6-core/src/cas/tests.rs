@@ -193,9 +193,9 @@ fn cases() -> Vec<Case> {
         },
         Case {
             id: Id::StallWarnFail,
-            on: |s| s.stall_power = 0.0,
+            on: |s| s.stall_available = 0.0,
             level: C,
-            off: |s| s.stall_power = 1.0,
+            off: |s| s.stall_available = 1.0,
         },
         Case {
             id: Id::ParkBrake,
@@ -208,6 +208,54 @@ fn cases() -> Vec<Case> {
             on: |s| s.fan[0] = 0.0,
             level: A,
             off: |s| s.display[0] = false,
+        },
+        Case {
+            id: Id::ApMiscompare,
+            on: |s| s.ap_miscompare = true,
+            level: C,
+            off: |s| s.ap_miscompare = false,
+        },
+        Case {
+            id: Id::AltitudeSel,
+            on: |s| s.deviation = Some(Deviation::Climb),
+            level: A,
+            off: |s| s.deviation = None,
+        },
+        Case {
+            id: Id::NoAdcModes,
+            on: |s| s.no_adc_modes = true,
+            level: C,
+            off: |s| s.no_adc_modes = false,
+        },
+        Case {
+            id: Id::ApPfdAdc,
+            on: |s| s.ap_pfd[0] = true,
+            level: C,
+            off: |s| s.ap_pfd[0] = false,
+        },
+        Case {
+            id: Id::ApPfdAhrs,
+            on: |s| s.ap_pfd[1] = true,
+            level: C,
+            off: |s| s.ap_pfd[1] = false,
+        },
+        Case {
+            id: Id::RolMode,
+            on: |s| s.lateral_reminder = Some(Mode::Roll),
+            level: A,
+            off: |s| s.lateral_reminder = None,
+        },
+        Case {
+            id: Id::HdgMode,
+            on: |s| s.lateral_reminder = Some(Mode::Heading),
+            level: A,
+            off: |s| s.lateral_reminder = None,
+        },
+        Case {
+            id: Id::CourseSel,
+            on: |s| s.course_missed = true,
+            level: A,
+            off: |s| s.course_missed = false,
         },
         Case {
             id: Id::MfdFanFail,
@@ -276,6 +324,33 @@ fn every_message_turns_on_and_off_at_its_threshold() {
             assert!(covered.contains(&id), "{id:?} not covered");
         }
     }
+}
+
+#[test]
+fn both_vertical_directions_share_one_silent_advisory() {
+    let mut cas = awake();
+    let mut s = Sample {
+        deviation: Some(Deviation::Climb),
+        ..Sample::default()
+    };
+    assert!(!cas.update(0.1, &s));
+    assert_eq!(
+        cas.lines()[0].sentence(),
+        "Climbing away from selected altitude."
+    );
+    s.deviation = Some(Deviation::Descent);
+    assert!(!cas.update(0.1, &s));
+    assert_eq!(cas.lines().len(), 1);
+    assert_eq!(
+        cas.lines()[0].sentence(),
+        "Descending away from selected altitude."
+    );
+    s.ap_miscompare = true;
+    assert!(cas.update(0.1, &s));
+    assert_eq!(cas.lines()[0].id, Id::ApMiscompare);
+    s.ap_miscompare = false;
+    s.deviation = None;
+    assert!(one(&mut cas, &s).is_empty());
 }
 
 #[test]
@@ -350,10 +425,13 @@ fn order_groups_by_level_newest_first_then_acknowledged() {
     assert_eq!(cas.unacked(), 4);
     assert_eq!(cas.softkey().0, "WARNING");
     assert_eq!(cas.press(), Press::Acknowledged(W));
-    assert!(cas.window);
+    assert!(cas.any_window());
     assert_eq!(cas.softkey().0, "CAUTION");
     assert_eq!(cas.press(), Press::Acknowledged(C));
-    assert!(cas.window, "more to acknowledge keeps the window open");
+    assert!(
+        cas.any_window(),
+        "more to acknowledge keeps the window open"
+    );
     // A new caution goes above the acknowledged ones.
     s.batt = 2.0;
     cas.update(0.1, &s);
@@ -402,10 +480,10 @@ fn cleared_messages_leave_and_higher_levels_come_back_new() {
     s.co = 3.0;
     cas.update(0.1, &s);
     cas.press();
-    assert!(cas.window);
+    assert!(cas.any_window());
     s.powered = false;
     assert!(!cas.update(0.1, &s));
-    assert!(cas.lines().is_empty() && !cas.window);
+    assert!(cas.lines().is_empty() && !cas.any_window());
 }
 
 #[test]
@@ -428,6 +506,38 @@ fn flashing_until_acknowledged() {
     }
     cas.update(0.25, &Sample::default());
     assert_eq!(cas.softkey(), ("ALERTS", None, false));
+}
+
+#[test]
+fn annunciator_test_only_uses_free_sound_slots() {
+    let mut cas = awake();
+    let quiet = Sample::default();
+    let warning = Sample {
+        co: 3.0,
+        ..Sample::default()
+    };
+    assert!(cas.reserve_test_chime());
+    for _ in 0..9 {
+        assert!(!cas.update(0.1, &quiet));
+        assert!(!cas.reserve_test_chime());
+    }
+    assert_eq!(cas.chimes, 0);
+    assert!(cas.lines().is_empty());
+    assert!(!cas.update(0.1, &quiet));
+    assert!(cas.reserve_test_chime());
+    // A warning requested during a test sounds at the next opening.
+    assert!(!cas.update(0.25, &warning));
+    assert!(!cas.reserve_test_chime());
+    assert!(cas.update(0.75, &warning));
+    assert_eq!(cas.chimes, 1);
+    assert!(!cas.update(1.5, &warning));
+    assert!(!cas.reserve_test_chime());
+    assert!(cas.update(1.0, &warning));
+    cas.press();
+    assert!(!cas.update(1., &warning));
+    assert!(cas.reserve_test_chime());
+    assert_eq!(cas.chimes, 2);
+    assert_eq!(cas.unacked(), 0);
 }
 
 #[test]
@@ -484,6 +594,27 @@ fn caution_chimes_once_and_silent_ones_stay_silent() {
     let n = (0..50).filter(|_| cas.update(0.1, &s)).count();
     assert_eq!(n, 0);
     assert_eq!(cas.chimes, 1);
+}
+
+#[test]
+fn a_dead_detector_cannot_report_a_stall_and_a_failure_together() {
+    let mut c = awake();
+    let mut s = Sample {
+        stall: 1.0,
+        in_air: true,
+        ..Sample::default()
+    };
+    for (signal, expected) in [
+        (0.0, Some(Id::StallWarnFail)),
+        (1.0, Some(Id::Stall)),
+        (f64::NAN, None),
+        (0.0, Some(Id::StallWarnFail)),
+    ] {
+        s.stall_available = signal;
+        c.update(0.1, &s);
+        let actual = c.lines().iter().map(|e| e.id).collect::<Vec<_>>();
+        assert_eq!(actual, expected.into_iter().collect::<Vec<_>>());
+    }
 }
 
 #[test]
@@ -594,7 +725,7 @@ fn messages_present_at_power_up_count_as_seen() {
     assert_eq!(cas.softkey(), ("ALERTS", None, true));
     // Later ones are new, and so is everything after the power comes back.
     let mut later = s;
-    later.stall_power = 0.0;
+    later.stall_available = 0.0;
     cas.update(0.1, &later);
     assert_eq!(cas.unacked(), 1);
     later.powered = false;
@@ -616,7 +747,7 @@ fn the_window_needs_a_message_and_its_cursor_follows_one() {
     };
     cas.update(0.1, &s);
     assert_eq!(cas.press(), Press::Acknowledged(C));
-    assert!(cas.window);
+    assert!(cas.any_window());
     assert_eq!(cas.cursor(), 0);
     cas.scroll(-1);
     assert_eq!(cas.cursor(), 0);
@@ -637,9 +768,9 @@ fn the_window_needs_a_message_and_its_cursor_follows_one() {
     }
     cas.update(0.1, &s);
     assert_eq!((cas.lines().len(), cas.cursor()), (3, 0));
-    assert!(cas.window);
+    assert!(cas.any_window());
     cas.update(0.1, &Sample::default());
-    assert!(!cas.window, "an empty list closes the window");
+    assert!(!cas.any_window(), "an empty list closes the window");
 }
 
 #[test]
@@ -651,19 +782,19 @@ fn one_press_acknowledges_and_opens_and_the_next_closes() {
     };
     cas.update(0.1, &s);
     assert_eq!(cas.press(), Press::Acknowledged(W));
-    assert_eq!((cas.unacked(), cas.window), (0, true));
+    assert_eq!((cas.unacked(), cas.any_window()), (0, true));
     assert_eq!(cas.press(), Press::Window(false));
     // Below the warning already seen, the cursor opens on the new message.
     s.park = 2.0;
     cas.update(0.1, &s);
     assert_eq!(cas.press(), Press::Acknowledged(C));
-    assert_eq!((cas.window, cas.cursor()), (true, 1));
+    assert_eq!((cas.any_window(), cas.cursor()), (true, 1));
     assert_eq!(cas.lines()[1].id, Id::ParkBrake);
     // New while the window is open: acknowledged, window and cursor stay.
     s.fan[0] = 0.0;
     cas.update(0.1, &s);
     assert_eq!(cas.press(), Press::Acknowledged(A));
-    assert_eq!((cas.window, cas.cursor()), (true, 1));
+    assert_eq!((cas.any_window(), cas.cursor()), (true, 1));
     assert_eq!(cas.press(), Press::Window(false));
 }
 
@@ -676,4 +807,115 @@ fn fuel_quantity_warnings_have_their_own_sentences() {
         assert_eq!(differs, fuel, "{id:?}");
         assert_eq!(spec.sentence(C), spec.sentence(A));
     }
+}
+
+#[test]
+fn system_messages_are_silent_shared_and_clear_on_review() {
+    let mut cas = Cas::default();
+    let mut s = Sample::default();
+    assert!(!cas.update(1.0, &s));
+    s.faults.gps[0] = true;
+    assert!(!cas.update(0.1, &s));
+    assert!(cas.lines().is_empty());
+    assert_eq!(cas.softkey().0, "MESSAGE");
+    assert_eq!(cas.pending_count(), 1);
+    assert_eq!(cas.messages()[0].id, Message::Gps1);
+    assert!(!cas.update(0.5, &s));
+    assert_eq!(cas.softkey(), ("MESSAGE", None, false));
+    assert_eq!(cas.press_on(false), Press::Messages);
+    assert!(!cas.window_on(true) && cas.window_on(false));
+    assert_eq!(cas.softkey(), ("ALERTS", None, true));
+    assert_eq!(cas.press(), Press::Window(true));
+    s.faults.gps[1] = true;
+    assert!(!cas.update(0.1, &s));
+    assert_eq!(cas.messages().len(), 3);
+    assert_eq!(cas.pending_count(), 2);
+    assert_eq!(cas.cursor_on(false), 2);
+    assert_eq!(cas.press(), Press::Messages);
+    assert_eq!(cas.cursor_on(true), 0);
+    assert_eq!(cas.messages()[0].id, Message::NavLost);
+    cas.scroll_on(true, 1);
+    assert_eq!((cas.cursor_on(true), cas.cursor_on(false)), (1, 2));
+    s.faults.gps = [false; 2];
+    assert!(!cas.update(0.1, &s));
+    assert!(cas.messages().iter().all(|m| !m.active));
+    assert_eq!(cas.press_on(false), Press::Window(false));
+    assert_eq!(cas.messages().len(), 3);
+    cas.dismiss(true);
+    assert!(!cas.has_alerts());
+    assert_eq!(cas.chimes, 0);
+}
+
+#[test]
+fn higher_levels_take_priority_without_swallowing_new_messages() {
+    let mut cas = Cas::default();
+    let mut s = Sample::default();
+    cas.update(1.0, &s);
+    s.park = 2.0;
+    s.faults.xpdr = true;
+    cas.update(0.1, &s);
+    assert_eq!(cas.unacked(), 1);
+    assert_eq!(cas.pending_count(), 2);
+    assert_eq!(cas.softkey().0, "CAUTION");
+    assert_eq!(cas.press(), Press::Acknowledged(Level::Caution));
+    assert_eq!(cas.softkey().0, "MESSAGE");
+    assert_eq!(cas.press_on(false), Press::Messages);
+    assert_eq!((cas.cursor_on(true), cas.cursor_on(false)), (0, 1));
+    assert_eq!(cas.pending_count(), 0);
+    s.powered = false;
+    cas.update(0.1, &s);
+    assert!(!cas.has_alerts() && !cas.any_window());
+    s.powered = true;
+    cas.update(0.1, &s);
+    assert_eq!(cas.pending_count(), 0);
+    assert!(cas.has_alerts());
+}
+
+#[test]
+fn loss_of_both_receiver_paths_is_distinct_from_a_receiver_fault() {
+    let mut cas = Cas::default();
+    let mut s = Sample::default();
+    cas.update(1.0, &s);
+    for mask in 0_u8..32 {
+        s.faults.position_lost = mask & 16 != 0;
+        s.faults.gia = [mask & 1 != 0, mask & 2 != 0];
+        s.faults.gps = [mask & 4 != 0, mask & 8 != 0];
+        assert!(!cas.update(0.1, &s));
+        let active = |id| cas.messages().iter().any(|m| m.id == id && m.active);
+        assert_eq!(
+            active(Message::NavLost),
+            mask & 16 != 0 || (mask & 5 != 0 && mask & 10 != 0)
+        );
+        assert_eq!(active(Message::Path), mask & 3 != 0);
+        assert_eq!(active(Message::Gps1), mask & 5 == 4);
+        assert_eq!(active(Message::Gps2), mask & 10 == 8);
+        assert!(!cas.any_window() && cas.lines().is_empty());
+        if cas.message_pending() {
+            cas.press();
+            cas.dismiss(true);
+        }
+    }
+}
+
+#[test]
+fn intermittent_messages_do_not_disappear_or_duplicate() {
+    let mut cas = Cas::default();
+    let mut s = Sample::default();
+    cas.update(1.0, &s);
+    s.faults.com[0] = true;
+    cas.update(0.1, &s);
+    s.faults.com[0] = false;
+    cas.update(0.1, &s);
+    assert!(cas.message_pending() && !cas.messages()[0].active);
+    cas.press();
+    s.faults.com[0] = true;
+    cas.update(0.1, &s);
+    assert!(cas.message_pending() && cas.messages()[0].active);
+    assert_eq!(cas.messages().len(), 1);
+    assert_eq!(cas.messages()[0].id, Message::Com1);
+    cas.press();
+    cas.dismiss(true);
+    s.faults.com[0] = false;
+    cas.update(0.1, &s);
+    assert!(!cas.has_alerts());
 }

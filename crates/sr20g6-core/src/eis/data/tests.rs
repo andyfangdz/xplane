@@ -36,3 +36,36 @@ fn main() {
     }
     assert!(air(f64::NAN, 15.0).density_ft.is_nan() && air(0.0, -275.0).density_ft.is_nan());
 }
+
+#[test]
+fn keep_counts_without_backfilling_unobserved_intervals() {
+    let mut meter = Totalizer::default();
+    let cold = meter.sample(56., 1., false);
+    assert!(cold.0.is_nan() && cold.1.is_nan());
+    assert_eq!(meter.sample(56., 1.25, true), (56., 1.25));
+    for used in [1.5, 1.75, f64::NAN, 2.] {
+        assert_eq!(meter.sample(26., used, false), (56., 1.25));
+    }
+    assert!(meter.sample(56., f64::NAN, true).1.is_nan());
+    assert_eq!(meter.sample(56., 2.25, true), (56., 1.25));
+    assert_eq!(meter.sample(56., 2.5, true), (56., 1.5));
+    assert_eq!(meter.sample(56., 3., false), (56., 1.5));
+    assert_eq!(meter.sample(26., 4., true), (26., 1.5));
+    assert_eq!(meter.sample(56., 4.5, true), (56., 2.));
+    // A reset of the simulator's counter clears the outstanding correction.
+    assert_eq!(meter.sample(28., 0., true), (28., 0.));
+    assert_eq!(meter.sample(28., 0.25, true), (28., 0.25));
+}
+
+#[test]
+fn an_active_route_needs_a_live_flow_to_forecast_destination_fuel() {
+    let f = fuel(26., 4., 10., 150.);
+    assert_eq!(f.destination(1.5, 10.), 7.);
+    assert_eq!(f.destination(2.5, 10.), -3.);
+    for invalid in [f64::INFINITY, -1., f64::NAN] {
+        assert!(f.destination(invalid, 10.).is_nan());
+        assert!(f.destination(1., invalid).is_nan());
+    }
+    assert!(f.destination(1., 0.).is_nan());
+    assert!(fuel(26., 4., f64::NAN, 150.).destination(1., 10.).is_nan());
+}

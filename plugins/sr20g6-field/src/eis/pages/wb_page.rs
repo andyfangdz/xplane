@@ -79,63 +79,100 @@ fn quantity_here(pen: &mut Pen, right: f32, y: f32, v: f64, suffix: &str, style:
 }
 
 fn weights(pen: &mut Pen, input: &Inputs, r: &Result, state: &Editor) {
-    pen.frame(155.0, 468.0, 705.0, 607.0, "Aircraft Weight and Balance");
-    name(pen, 165.0, 501.0, "Basic Empty Weight");
-    quantity(pen, 443.0, 501.0, w::EMPTY_LB, "LB", PLAIN);
-    name(pen, 165.0, 531.0, "Zero Fuel Weight");
+    pen.frame(155.0, 468.0, 705.0, 610.0, "Aircraft Weight and Balance");
+    name(pen, 165.0, 495.0, "Basic Empty Weight");
+    quantity(pen, 443.0, 495.0, w::EMPTY_LB, "LB", PLAIN);
+    name(pen, 165.0, 521.0, "Zero Fuel Weight");
     quantity(
         pen,
         443.0,
-        531.0,
+        521.0,
         r.zero.lb,
         "LB",
         caution(r.zero.lb > w::MAX_TAKEOFF_LB),
     );
-    name(pen, 165.0, 561.0, "Fuel on Board");
+    name(pen, 165.0, 547.0, "Fuel on Board");
     let tenths = Style {
         decimals: 1,
         ..PLAIN
     };
-    quantity(pen, 358.0, 561.0, input.remaining_gal, "GAL", tenths);
-    quantity(pen, 443.0, 561.0, input.remaining_gal * 6.0, "LB", PLAIN);
-    name(pen, 165.0, 591.0, "Ramp Weight");
+    quantity(pen, 358.0, 547.0, input.remaining_gal, "GAL", tenths);
     quantity(
         pen,
         443.0,
-        591.0,
+        547.0,
+        input.remaining_gal * w::FUEL_LB_PER_GAL,
+        "LB",
+        PLAIN,
+    );
+    name(pen, 165.0, 573.0, "Ramp Weight");
+    quantity(
+        pen,
+        443.0,
+        573.0,
         r.ramp.lb,
         "LB",
         caution(r.ramp.lb > w::MAX_RAMP_LB),
     );
-    name(pen, 466.0, 501.0, "Takeoff Weight");
+    let pounds = |field, caution| Style {
+        caution,
+        ink: CYAN,
+        centered_cursor: state.field == field,
+        editing: state.editing,
+        ..PLAIN
+    };
+    name(pen, 165.0, 599.0, "Taxi Fuel");
+    quantity(
+        pen,
+        358.0,
+        599.0,
+        input.taxi_lb / w::FUEL_LB_PER_GAL,
+        "GAL",
+        tenths,
+    );
+    let over = input.taxi_lb > input.initial_gal * w::FUEL_LB_PER_GAL;
+    quantity(pen, 443.0, 599.0, input.taxi_lb, "LB", pounds(7, over));
+    name(pen, 466.0, 495.0, "Takeoff Weight");
     quantity(
         pen,
         693.0,
-        501.0,
+        495.0,
         r.takeoff.lb,
         "LB",
         caution(r.takeoff.lb > w::MAX_TAKEOFF_LB),
     );
-    name(pen, 466.0, 531.0, "Current Weight");
+    name(pen, 466.0, 521.0, "Current Weight");
     quantity(
         pen,
         693.0,
-        531.0,
+        521.0,
         r.current.lb,
         "LB",
         caution(!r.current.inside),
     );
-    name(pen, 466.0, 561.0, "Station");
+    name(pen, 466.0, 547.0, "Station");
     quantity(
         pen,
         693.0,
-        561.0,
+        547.0,
         r.current.fs,
         "IN",
         Style {
             caution: !r.current.inside,
             decimals: 1,
             ..PLAIN
+        },
+    );
+    name(pen, 466.0, 573.0, "MAC");
+    quantity(
+        pen,
+        693.0,
+        573.0,
+        w::percent_mac(r.current.fs),
+        "%",
+        Style {
+            caution: !r.current.inside,
+            ..tenths
         },
     );
     pen.frame(155.0, 627.0, 705.0, 702.0, "Estimated Weight");
@@ -153,21 +190,15 @@ fn weights(pen: &mut Pen, input: &Inputs, r: &Result, state: &Editor) {
     name(pen, 165.0, 687.0, "Est Landing Fuel");
     quantity(pen, 413.0, 687.0, r.landing_fuel_lb, "LB", caution(low));
     name(pen, 421.0, 660.0, "Fuel Reserves");
+    quantity(pen, 610.0, 660.0, input.reserve_gal, "GAL", tenths);
     quantity(
         pen,
-        610.0,
+        693.0,
         660.0,
-        input.reserve_gal,
-        "GAL",
-        Style {
-            caution: false,
-            decimals: 1,
-            ink: CYAN,
-            centered_cursor: state.field == 6,
-            editing: state.editing,
-        },
+        input.reserve_gal * w::FUEL_LB_PER_GAL,
+        "LB",
+        pounds(6, false),
     );
-    quantity(pen, 693.0, 660.0, input.reserve_gal * 6.0, "LB", PLAIN);
     name(pen, 421.0, 687.0, "Excess Fuel");
     quantity(pen, 693.0, 687.0, r.excess_lb, "LB", caution(low));
 }

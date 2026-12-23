@@ -14,10 +14,12 @@ use crate::{
 use sr20g6_core::{
     alerts::{Alerts, Sample},
     braking::Recorder,
-    elec::Breaker,
-    num::{clamp, max, min},
+    num::{max, min},
     wb,
 };
+
+mod cabin;
+mod contact;
 
 // Links the SDK through xplane-g1000's rasteriser, so it needs an
 // XPLM_64.dll on PATH (the headless xphost-sdk one will do).
@@ -52,7 +54,7 @@ const BRAKE_BUTTON: i32 = 21;
 
 /// The window's commands: name after the prefix and description, in the
 /// order of their positions.
-pub const BUTTONS: [(&str, &str); 26] = [
+pub const BUTTONS: [(&str, &str); 31] = [
     ("walkaround", "Inspect the parked aircraft"),
     ("electrical", "Electrical panel and simulated failures"),
     ("guidance", "Flight guidance history and speed references"),
@@ -85,8 +87,16 @@ pub const BUTTONS: [(&str, &str); 26] = [
         "accessory",
         "Connect or disconnect simulated 36 W accessory",
     ),
+    ("vent_panel", "Select panel vents"),
+    ("vent_feet", "Select panel and foot vents"),
+    ("vent_split", "Select panel, foot and windshield vents"),
+    ("vent_defrost", "Select windshield defrost"),
+    (
+        "vent_recirc",
+        "Toggle cabin recirculation at maximum cooling",
+    ),
 ];
-const _: () = assert!(BUTTONS.len() == BRAKE_BUTTON as usize + 5);
+const _: () = assert!(BUTTONS.len() == cabin::RECIRC as usize + 1);
 
 /// One entry of the flight guidance history.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -188,24 +198,12 @@ pub struct State {
     pub park_control: Ref,
     /// Gear drag force.
     pub wheel_drag: Ref,
-    /// Air conditioning switch.
-    pub cooling: Ref,
-    /// The aircraft's cabin fan control, once it exists.
-    pub fan_ref: Handle,
-    /// The aircraft's cabin temperature control, once it exists.
-    pub mix_ref: Handle,
+    /// Vent selector, valves, blower and air conditioning.
+    cabin: cabin::Cabin,
     /// 1 while the CO sensor input is under test.
     pub co_test: f64,
     /// Brake temperature test input: 0 off, 1 caution, 2 warning.
     pub brake_test: f64,
-    /// Cabin blower speed, 0 to 3.
-    pub blower: f64,
-    /// Heat valve opening, 0 to 1.
-    pub hot_air: f64,
-    /// Selected air outlet: panel, floor, split or defrost.
-    pub outlet: f64,
-    /// 1 while the air conditioner runs.
-    pub aircon: f64,
     /// Whether the alert monitor has data.
     pub online: bool,
     /// The simulator's extra bus loads, shared with other plugins.
@@ -214,12 +212,21 @@ pub struct State {
     pub socket: f64,
     /// Extra load this window added to main bus 1 and 2, A.
     pub added: [f64; 2],
-    /// Share of the airflow at the panel, floor, unused and defrost outlets.
-    pub delivered: [f64; 4],
     /// The landing roll recorder.
     pub recorder: Recorder,
     /// Recorder phase, or -1 without wheel data.
     pub brake_phase: f64,
+    /// Flight-loop contact edges since the last reset. Count complete
+    /// departures separately from loss of both mains during landing.
+    previous_contact: Option<(bool, bool)>,
+    departure: contact::Trace,
+    wheels_off: f64,
+    mains_off: f64,
+    // Retain the last uninterrupted contact while airborne. Even a single
+    // frame return gets its own duration and peak, without a force threshold.
+    gear_reaction: Ref,
+    contact_s: f64,
+    contact_peak_n: f64,
     /// Wheels on the ground.
     pub wheels: Ref,
     /// Tire skid ratios.
@@ -315,22 +322,22 @@ impl Default for State {
             pitot_switch: Ref::new("sim/cockpit2/ice/ice_pitot_heat_on_pilot"),
             park_control: Ref::new("sim/flightmodel/controls/parkbrake"),
             wheel_drag: Ref::new("sim/flightmodel/forces/faxil_gear"),
-            cooling: Ref::new("sim/cockpit2/pressurization/actuators/air_cond_on"),
-            fan_ref: Handle::NULL,
-            mix_ref: Handle::NULL,
+            cabin: cabin::Cabin::default(),
             co_test: 0.0,
             brake_test: 0.0,
-            blower: 0.0,
-            hot_air: 0.0,
-            outlet: 0.0,
-            aircon: 0.0,
             online: false,
             supplemental: Ref::new("sim/cockpit2/electrical/plugin_bus_load_amps"),
             socket: 1.0,
             added: [0.0; 2],
-            delivered: [0.0; 4],
             recorder: Recorder::default(),
             brake_phase: 0.0,
+            previous_contact: None,
+            departure: contact::Trace::default(),
+            wheels_off: 0.0,
+            mains_off: 0.0,
+            gear_reaction: Ref::new("sim/flightmodel/forces/fnrml_gear"),
+            contact_s: 0.0,
+            contact_peak_n: 0.0,
             wheels: Ref::new("sim/flightmodel2/gear/on_ground"),
             skid: Ref::new("sim/flightmodel2/gear/tire_skid_ratio"),
             left: Ref::new("sim/cockpit2/controls/left_brake_ratio"),
@@ -452,8 +459,7 @@ pub fn release_loads(rt: &mut Runtime) {
     }
 }
 
-/// Load the multifunction display and the accessory on the buses, and share
-/// out the cabin airflow.
+/// Apply the display, accessory and supplemental blower loads.
 pub fn equipment(rt: &mut Runtime, main1: bool, main2: bool) {
     // The display's A input is on main bus 1 and its B input on main bus 2;
     // it draws through one only. An example 36 W portable device charges on
@@ -468,11 +474,7 @@ pub fn equipment(rt: &mut Runtime, main1: bool, main2: bool) {
         0.0
     };
     let outlet_w = if rt.study.socket != 0.0 { 36.0 } else { 0.0 };
-    let extra = if rt.study.blower > 1.0 {
-        (rt.study.blower - 1.0) * 2.0
-    } else {
-        0.0
-    };
+    let extra = (rt.study.cabin.blower - 1.0).max(0.0) * 2.0;
     let first = if main1 {
         ((mfd_w + outlet_w) / rt.electrics.volts[0] + extra) as f32
     } else {
@@ -485,40 +487,62 @@ pub fn equipment(rt: &mut Runtime, main1: bool, main2: bool) {
         0.0
     };
     set_load(rt, 1, second);
-    let study = &mut rt.study;
-    study.delivered = [0.0; 4];
-    // Shares of the selected flow only: no cabin temperature or demisting
-    // is modelled.
-    if study.outlet == 2.0 {
-        study.delivered[0] = study.blower / 9.0;
-        study.delivered[1] = study.delivered[0];
-        study.delivered[3] = study.delivered[0];
-    } else {
-        study.delivered[study.outlet as i32 as usize] = study.blower / 3.0;
-    }
 }
 
 /// Feed the landing roll recorder one sample.
 pub fn wheel_sample(rt: &mut Runtime, dt: f64) {
     let sim = rt.sim.clone();
     let study = &mut rt.study;
-    let mut contact = [0_i32; 2];
+    let mut contact = [0_i32; 3];
     let mut ratio = [0.0_f32; 2];
     if !study.wheels.bound()
         || !study.skid.bound()
         || !study.left.bound()
         || !study.right.bound()
-        || sim.get_vi(study.wheels.handle, 1, &mut contact) != 2
+        || sim.get_vi(study.wheels.handle, 0, &mut contact) != 3
         || sim.get_vf(study.skid.handle, 1, &mut ratio) != 2
     {
         study.recorder.reset();
         study.brake_phase = -1.0;
+        study.previous_contact = None;
+        study.departure.reset();
         return;
+    }
+    let speed = rt.refs.groundspeed.scalar(&*sim);
+    study
+        .departure
+        .sample(&*sim, dt, contact, speed, study.gear_reaction);
+    let mains = contact[1] != 0 || contact[2] != 0;
+    let any = contact[0] != 0 || mains;
+    if any {
+        if !matches!(study.previous_contact, Some((true, _))) {
+            study.contact_s = 0.0;
+            study.contact_peak_n = 0.0;
+        }
+        study.contact_s += dt;
+        let force = if study.gear_reaction.bound() {
+            f64::from(study.gear_reaction.scalar(&*sim))
+        } else {
+            f64::NAN
+        };
+        if !force.is_finite() {
+            study.contact_peak_n = -1.0;
+        } else if study.contact_peak_n >= 0.0 {
+            study.contact_peak_n = study.contact_peak_n.max(force);
+        }
+    }
+    if let Some((was_any, was_mains)) = study.previous_contact.replace((any, mains)) {
+        if was_any && !any {
+            study.wheels_off += 1.0;
+        }
+        if was_mains && !mains {
+            study.mains_off += 1.0;
+        }
     }
     study.recorder.step(
         dt,
-        f64::from(rt.refs.groundspeed.scalar(&*sim)),
-        contact[0] != 0 || contact[1] != 0,
+        f64::from(speed),
+        mains,
         f64::from(study.left.scalar(&*sim)),
         f64::from(study.right.scalar(&*sim)),
         f64::from(max(ratio[0], ratio[1])),
@@ -611,13 +635,8 @@ pub fn clear(rt: &mut Runtime) {
     study.alerts = Alerts::default();
     study.co_test = 0.0;
     study.brake_test = 0.0;
-    study.blower = 0.0;
-    study.hot_air = 0.0;
-    study.aircon = 0.0;
-    study.outlet = 0.0;
+    study.cabin = cabin::Cabin::default();
     study.online = false;
-    study.fan_ref = Handle::NULL;
-    study.mix_ref = Handle::NULL;
     rt.flight.air_knob = Handle::NULL;
     study.samples = 0.0;
     study.contaminated = 0.0;
@@ -631,6 +650,12 @@ pub fn clear(rt: &mut Runtime) {
     study.sequence = 0.0;
     study.recorder.reset();
     study.brake_phase = 0.0;
+    study.previous_contact = None;
+    study.departure.reset();
+    study.wheels_off = 0.0;
+    study.mains_off = 0.0;
+    study.contact_s = 0.0;
+    study.contact_peak_n = 0.0;
     study.draining = -1;
     study.eng = Log::default();
     study.cups = [0; 5];
@@ -677,35 +702,9 @@ pub fn sample_cup(rt: &mut Runtime, i: i32) {
 pub fn step(rt: &mut Runtime, dt: f64) {
     let sim = rt.sim.clone();
     rt.study.elapsed += dt;
-    // The aircraft's own cabin controls appear only after its plugins start.
-    if rt.study.fan_ref.is_null() {
-        rt.study.fan_ref = sim.find("laminar/sr22/climate_fan_speed");
-    }
-    if rt.study.mix_ref.is_null() {
-        rt.study.mix_ref = sim.find("laminar/sr22/temp_control");
-    }
+    cabin::sample(rt);
     let ready = rt.electrics.ready != 0.0;
     let powered = ready && rt.electrics.volts[1] > 12.0;
-    // POH 7-65: the fan is on A/C bus 2 and its controls on main bus 1.
-    let cabin_power =
-        electrics::fed(rt, Breaker::CabinFan) && electrics::fed(rt, Breaker::CabinAir);
-    rt.study.blower = if cabin_power && !rt.study.fan_ref.is_null() {
-        f64::from(clamp(sim.get_f(rt.study.fan_ref), 0.0, 3.0))
-    } else {
-        0.0
-    };
-    let aircon = rt.study.blower > 0.0
-        && value(&*sim, &rt.study.cooling) == 1
-        && rt.flight.running != 0.0
-        && electrics::fed(rt, Breaker::AcCond)
-        && electrics::fed(rt, Breaker::AcCompr);
-    rt.study.aircon = crate::flight::num(aircon);
-    rt.study.hot_air =
-        if rt.study.blower > 0.0 && !rt.study.mix_ref.is_null() && rt.study.aircon == 0.0 {
-            f64::from(clamp(sim.get_f(rt.study.mix_ref), 0.0, 1.0))
-        } else {
-            0.0
-        };
     rt.electrics.accessory = rt.study.socket;
     equipment(rt, ready && rt.electrics.volts[0] > 12.0, powered);
     rt.study.online = ready && rt.eis.registered != 0.0 && !rt.eis.bad_gea;
@@ -854,6 +853,10 @@ pub fn operate(rt: &mut Runtime, mut n: i32) {
         return;
     }
     let sim = rt.sim.clone();
+    if (cabin::FIRST..=cabin::RECIRC).contains(&n) {
+        cabin::press(rt, n);
+        return;
+    }
     if n == 25 {
         if live(rt) {
             rt.study.socket = if rt.study.socket != 0.0 { 0.0 } else { 1.0 };
@@ -948,13 +951,14 @@ pub fn stop(rt: &mut Runtime) {
 pub fn start(rt: &mut Runtime, board: &mut Board, commands: &mut Commands) -> bool {
     let sim = rt.sim.clone();
     let s = &mut rt.study;
+    s.departure.bind(&*sim);
     for data in [
         &mut s.supplemental,
         &mut s.pitot_switch,
         &mut s.park_control,
         &mut s.wheel_drag,
-        &mut s.cooling,
         &mut s.wheels,
+        &mut s.gear_reaction,
         &mut s.skid,
         &mut s.left,
         &mut s.right,
@@ -1001,10 +1005,7 @@ pub fn start(rt: &mut Runtime, board: &mut Board, commands: &mut Commands) -> bo
         && board.value("park_brake_alert", |rt| rt.study.alerts.park)
         && board.value("brake_temp_alert", |rt| rt.study.alerts.brake)
         && board.value("co_alert", |rt| rt.study.alerts.co)
-        && board.value("cabin_blower", |rt| rt.study.blower)
-        && board.value("cabin_outlet", |rt| rt.study.outlet)
-        && board.value("hot_air_ratio", |rt| rt.study.hot_air)
-        && board.value("cabin_ac", |rt| rt.study.aircon)
+        && cabin::publish(board)
         && board.value("sample_count", |rt| rt.study.samples)
         && board.value("water_samples", |rt| rt.study.contaminated)
         && board.value("gascolator_seconds", |rt| rt.study.draw_time)
@@ -1015,6 +1016,10 @@ pub fn start(rt: &mut Runtime, board: &mut Board, commands: &mut Commands) -> bo
         && board.value("mode_changes", |rt| rt.study.transitions)
         && board.value("intake_restricted", |rt| rt.flight.restricted)
         && board.value("intake_bypassed", |rt| rt.flight.bypassed)
+        && board.value("wheels_off", |rt| rt.study.wheels_off)
+        && board.value("mains_off", |rt| rt.study.mains_off)
+        && board.value("gear_contact_s", |rt| rt.study.contact_s)
+        && board.value("gear_contact_peak_n", |rt| rt.study.contact_peak_n)
         && board.value("brake_phase", |rt| rt.study.brake_phase)
         && board.value("brake_roll_ft", |rt| rt.study.recorder.roll_ft)
         && board.value("brake_decel_mps2", |rt| rt.study.recorder.decel_mps2)

@@ -26,6 +26,8 @@ pub const NO_FIRE: f64 = 0.02;
 pub const WINDMILL_RPM: f64 = 500.0;
 /// Power of weak intermittent firing at its strongest.
 pub const WEAK_FIRE: f64 = 0.12;
+/// Minimum quality for sustained ignition and for releasing a wet charge.
+const CATCH_QUALITY: f64 = 0.95;
 
 /// Cold-soak fraction from oil temperature: 0 at 100 F, 1 at 65 F and below.
 pub fn cold(oil_f: f64) -> f64 {
@@ -97,6 +99,8 @@ pub struct StartGate {
     pub phase: f64,
     /// Charge in the intake during a held start, equivalent seconds.
     pub charge_s: f64,
+    /// Excess primer actually observed and not yet used for clearing.
+    pub wet_reserve: bool,
 }
 
 /// X-Plane's normalized intake fuel after the 3.5 s cold prime in the 1.17b
@@ -115,6 +119,7 @@ impl Default for StartGate {
             factor: 1.0,
             phase: 0.0,
             charge_s: 0.0,
+            wet_reserve: false,
         }
     }
 }
@@ -130,18 +135,27 @@ impl StartGate {
         };
     }
 
-    /// Whether the simulator must be given fuel in its intake so the engine
-    /// can fire: cranking at cutoff, stopped, and the model's charge inside
-    /// the firing window. This is how a flooded engine fires during the
-    /// clearing crank once the excess is blown out, even though the
-    /// simulator's own intake ran dry on the earlier failed attempt. An
-    /// unprimed or still flooded charge never qualifies.
-    pub fn clearing_fires(&self, s: &GateSample) -> bool {
-        !self.caught
+    /// Only a witnessed flood can leave fuel for the clearing crank.
+    /// A warm engine can have full firing quality at *zero* prime. That
+    /// says nothing about fuel available in the port. Use the reserve
+    /// once and never top up a native port as the starter empties it.
+    pub fn clearing_charge(&mut self, s: &GateSample) -> Option<f64> {
+        if self.wet_reserve
+            && self.armed
+            && !self.caught
             && s.cranking
             && !s.running
+            && s.rpm < WINDMILL_RPM
             && s.mixture < 0.05
-            && quality(s.prime_s, s.oil_f).0 >= 0.95
+            && s.prime_s > 0.
+            && quality(s.prime_s, s.oil_f).0 >= CATCH_QUALITY
+        {
+            self.wet_reserve = false;
+            // Cap the port by the equivalent charge still present.
+            Some(PORT_FUEL * (s.prime_s / 3.5).min(1.))
+        } else {
+            None
+        }
     }
 
     /// The charge left in the intake while a running engine is held to weak
@@ -184,6 +198,13 @@ impl StartGate {
         self.quality = quality;
         self.short = short;
         self.flooded = flooded;
+        // A slightly rich charge can still fire. These frames can use
+        // the reserve from a failed flood, but must never re-arm it.
+        if flooded && quality < CATCH_QUALITY {
+            self.wet_reserve = true;
+        } else if self.charge_s < 0.05 || short {
+            self.wet_reserve = false;
+        }
         if self.caught {
             // Stopped: caught until the propeller has run down.
             self.caught = s.rpm >= 100.0;
@@ -199,7 +220,7 @@ impl StartGate {
             self.factor = 1.0;
             return self.factor;
         }
-        if quality >= 0.95 || !self.armed {
+        if quality >= CATCH_QUALITY || !self.armed {
             self.open();
             return self.factor;
         }

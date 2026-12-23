@@ -2,6 +2,103 @@ use super::*;
 use crate::book::{CRUISE_BANDS, RICH_STRENGTH, isa_c, max_power_gph};
 
 #[test]
+fn low_speed_charge_is_separate_from_shaft_power_and_from_faults() {
+    let t = Tune::default();
+    let meter = |mix, map, rpm| deck(true, mix, map, rpm, 171., 20., &t);
+    let hot = meter(1., 13.54, 1617.);
+    assert_eq!(hot.weight, 0.);
+    let (gph, duty) = hot.metering(true);
+    assert_eq!(duty, 1.);
+    assert!((4.3..5.1).contains(&gph));
+    assert_eq!(hot.metering(false), (hot.gph, 0.));
+    assert_eq!(meter(1., 10., 750.).part_weight, 0.);
+    assert_eq!(meter(1., 10., 1000.).part_weight, 0.);
+    assert_eq!(meter(1., 6., 1750.).part_weight, 0.);
+    assert_eq!(meter(0.62, 14., 1600.).part_weight, 0.);
+    assert_eq!(deck(false, 1., 18., 2000., 100., 15., &t).part_weight, 0.);
+    for input in [f64::NAN, f64::INFINITY] {
+        assert_eq!(meter(1., input, 1600.).metering(true), (0., 0.));
+    }
+    let reduced = meter(0.8, 13.54, 1617.).metering(true).0;
+    assert!(reduced > 3.5 && reduced < gph);
+    assert!(meter(1., 15., 1617.).metering(true).0 > gph);
+    assert!(meter(1., 13.54, 1800.).metering(true).0 > gph);
+    assert!(deck(true, 1., 13.54, 1617., 171., 35., &t).part_gph < gph);
+}
+
+#[test]
+fn low_speed_to_cruise_preserves_order_at_fixed_manifold_pressure() {
+    let t = Tune::default();
+    // Demand within the full-MP region of the POH deck. No flight
+    // paths are prescribed here. Test the ends and the blend itself.
+    for pa in [0., 6000., 12000., 16000.] {
+        for delta in [-30., 0., 30.] {
+            for mix in [0.621, 0.66, 0.7, 0.75, 0.8, 1.] {
+                for mp in [14., 15., 17., 19., 21., 25., 28.] {
+                    let mut old = 0.;
+                    for speed in 1700..=2450 {
+                        let rpm = speed as f64;
+                        let state = deck(true, mix, mp, rpm, pa, isa_c(pa) + delta, &t);
+                        let (gph, duty) = state.metering(true);
+                        assert!(
+                            gph > old && duty > 0.,
+                            "{mp} {rpm} {mix} {pa} {delta}: {old} to {gph}"
+                        );
+                        if rpm >= 2400. {
+                            assert_eq!(gph, state.gph);
+                        }
+                        old = gph;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn metering_stays_ordered_through_the_pressure_transition() {
+    let t = Tune::default();
+    for mix in [0.621, 0.66, 0.74, 0.76, 1.] {
+        for speed in [1200., 1800., 2100., 2249., 2250., 2300., 2399., 2400.] {
+            for pa in [0., 8000., 16000.] {
+                let mut prev = 0.;
+                for step in 721..=1600 {
+                    let mp = step as f64 / 100.;
+                    let d = deck(true, mix, mp, speed, pa, isa_c(pa) + 30., &t);
+                    let (gph, duty) = d.metering(true);
+                    assert!(
+                        gph >= prev && (0.0..=1.0).contains(&duty),
+                        "{mix} {speed} {mp} {pa}"
+                    );
+                    prev = gph;
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn metering_blend_preserves_the_handbook_and_ramps() {
+    let t = Tune::default();
+    for map in [6., 9., 12., 13., 16., 25., 28.] {
+        for mixture in [0.5, 0.65, 0.8, 1.] {
+            let mut previous = 0.;
+            for rpm in 0..=2800 {
+                let d = deck(true, mixture, map, rpm as f64, 1800., 26., &t);
+                let (gph, weight) = d.metering(true);
+                assert!(gph.is_finite() && gph >= 0. && (0.0..=1.).contains(&weight));
+                if rpm >= 2400 || rpm <= 1000 || mixture <= 0.62 || map <= 7.2 {
+                    assert_eq!((gph, weight), (d.gph, d.weight));
+                }
+                // Check the weighted contribution, including first and last sample.
+                assert!((gph * weight - previous).abs() < 0.14);
+                previous = gph * weight;
+            }
+        }
+    }
+}
+
+#[test]
 fn power_test() {
     let t = Tune::default();
 

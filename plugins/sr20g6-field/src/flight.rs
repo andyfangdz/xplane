@@ -12,8 +12,8 @@ use sr20g6_core::{
 };
 use std::path::PathBuf;
 
-/// Plugin version, as the `version` dataref reports it: 127 is 1.27.
-pub const VERSION: u32 = 127;
+/// The `version` dataref reports 139 for the 1.39 systems trial.
+pub const VERSION: u32 = 139;
 /// Watts in one horsepower.
 pub const WATT_PER_HP: f64 = 745.699872;
 /// Rated shaft power in watts.
@@ -41,8 +41,14 @@ pub struct Flight {
     pub running: f64,
     /// Engine speed.
     pub rpm: f64,
-    /// Manifold pressure, inHg.
+    /// Raw manifold pressure in inHg for the engine model and diagnostics.
     pub map_inhg: f64,
+    /// Local absolute pressure in Pa while parked, if available.
+    pub parked_pressure_pa: Option<f64>,
+    /// Time the stopped MAP and stationary inputs have agreed, capped at settling.
+    pub map_rest_s: f64,
+    /// Number of transitions to the stopped MAP indication on this flight.
+    pub map_rests: f64,
     /// Shaft power as a percentage of rated power.
     pub power_pct: f64,
     /// Fuel flow, US gal/h.
@@ -155,6 +161,48 @@ pub struct Flight {
     pub notice: &'static str,
 }
 
+impl Flight {
+    const MAP_SETTLE_S: f64 = 0.25;
+
+    /// A stopped manifold equalizes with local air. Only recognize the
+    /// two observed native discrepancies. The lower-pressure fit checks
+    /// the input at KSLC. It never supplies a display or engine value.
+    fn stopped_map(&self) -> Option<f64> {
+        let local = self.parked_pressure_pa? / 3386.39;
+        let scaled = local * (28.92 / 29.92);
+        let elevated = (24.75..=26.30).contains(&local)
+            && (self.map_inhg - scaled.min(1.20 * local - 6.10)).abs() <= 0.02;
+        (self.park == 1.0
+            && (15.0..=33.0).contains(&local)
+            && ((self.map_inhg - scaled).abs() <= 0.02 || elevated))
+            .then_some(local)
+    }
+
+    /// A moving prop can cross zero several times on compression. Require
+    /// consecutive still frames before changing the displayed source.
+    /// A crank, recoil or invalid sample releases it immediately.
+    pub fn update_map_rest(&mut self, dt: f64) {
+        if self.stopped_map().is_none() || !dt.is_finite() || dt <= 0.0 {
+            self.map_rest_s = 0.0;
+        } else if self.map_rest_s < Self::MAP_SETTLE_S {
+            self.map_rest_s = (self.map_rest_s + dt.min(0.05)).min(Self::MAP_SETTLE_S);
+            if self.map_rest_s >= Self::MAP_SETTLE_S {
+                self.map_rests += 1.0;
+            }
+        }
+    }
+
+    /// Indication only. Engine and fuel calculations retain their raw input.
+    pub fn indicated_map_inhg(&self) -> f64 {
+        if self.map_rest_s >= Self::MAP_SETTLE_S
+            && let Some(ambient) = self.stopped_map()
+        {
+            return ambient;
+        }
+        self.map_inhg
+    }
+}
+
 impl Default for Flight {
     fn default() -> Self {
         Self {
@@ -165,6 +213,9 @@ impl Default for Flight {
             running: 0.0,
             rpm: 0.0,
             map_inhg: 0.0,
+            parked_pressure_pa: None,
+            map_rest_s: 0.0,
+            map_rests: 0.0,
             power_pct: 0.0,
             gph: 0.0,
             lever: 0.0,

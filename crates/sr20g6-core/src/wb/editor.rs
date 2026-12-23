@@ -4,16 +4,20 @@
 //! The real calculator accepts a pilot's load sheet. X-Plane exposes only
 //! front/rear row totals. Preserve both total mass and moment on import.
 
-use super::model::{EMPTY_FS, EMPTY_LB, Inputs, MISSING, USABLE_GAL, compute};
-use crate::num::{clamp, max, min};
+use super::model::{
+    EMPTY_FS, EMPTY_LB, FUEL_LB_PER_GAL, Inputs, MISSING, TAXI_LB, USABLE_GAL, compute,
+};
+use crate::num::{clamp, max};
 
 /// The pilot's loading plan.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Plan {
     /// Pilot, copilot, middle, left, right, baggage, lb.
     pub load: [f64; 6],
-    /// Planned landing reserve, US gal.
-    pub reserve_gal: f64,
+    /// Planned landing reserve and taxi allowance, in the trainer's LB units.
+    pub reserve_lb: f64,
+    /// Start, taxi and run-up allowance.
+    pub taxi_lb: f64,
     /// Front, rear and cargo totals of the last import, lb.
     pub original: [f64; 3],
     /// The plan holds an imported load.
@@ -22,7 +26,25 @@ pub struct Plan {
     pub verified: bool,
 }
 
+impl Default for Plan {
+    fn default() -> Self {
+        Self {
+            load: [0.0; 6],
+            reserve_lb: 0.0,
+            taxi_lb: TAXI_LB,
+            original: [0.0; 3],
+            valid: false,
+            verified: false,
+        }
+    }
+}
+
 impl Plan {
+    /// Volume for the calculator and auxiliary readback.
+    pub fn reserve_gal(&self) -> f64 {
+        self.reserve_lb / FUEL_LB_PER_GAL
+    }
+
     /// Take the simulator's row totals, unless they match the last import.
     pub fn import(&mut self, front: f64, rear: f64, cargo: f64) {
         if !(front + rear + cargo).is_finite() || front < 0.0 || rear < 0.0 || cargo < 0.0 {
@@ -225,8 +247,10 @@ pub fn compare(sim: &Measured, plan: &Plan, proposed_gal: f64) -> Comparison {
 pub struct Editor {
     /// 0 closed, 1 fuel page, 2 loading page.
     pub stage: i32,
-    /// Totalizer fuel when opened, US gal.
+    /// Initial usable fuel on entering the editor, US gal.
     pub original: f64,
+    /// Initial usable fuel on the most recent visit to the fuel page.
+    pub prior_fuel: f64,
     /// Proposed fuel, US gal.
     pub proposed: f64,
     /// The pilot changed the fuel.
@@ -237,7 +261,7 @@ pub struct Editor {
     pub zoom: bool,
     /// Opened from the map page.
     pub from_map: bool,
-    /// Selected field: 0..5 loads, 6 reserve, -1 none.
+    /// Stable readback IDs, 0..5 loads, 6 reserve, 7 taxi, -1 none.
     pub field: i32,
     /// Whole part typed so far, or -1.
     pub typed: i32,
@@ -245,8 +269,6 @@ pub struct Editor {
     pub prior: f64,
     /// A field is being edited.
     pub editing: bool,
-    /// Typing after the decimal point.
-    pub decimal: bool,
     /// The plan being edited.
     pub plan: Plan,
 }
@@ -256,6 +278,7 @@ impl Default for Editor {
         Self {
             stage: 0,
             original: 0.0,
+            prior_fuel: 0.0,
             proposed: 0.0,
             changed_fuel: false,
             graph: false,
@@ -265,7 +288,6 @@ impl Default for Editor {
             typed: -1,
             prior: 0.0,
             editing: false,
-            decimal: false,
             plan: Plan::default(),
         }
     }
@@ -273,24 +295,38 @@ impl Default for Editor {
 
 impl Editor {
     /// Open on the fuel page, or the loading page when `direct`.
-    pub fn open(&mut self, remaining: f64, initial: &Plan, direct: bool, compact: bool) {
+    pub fn open(&mut self, initial_gal: f64, initial: &Plan, direct: bool, compact: bool) {
         *self = Self::default();
-        if !remaining.is_finite() || !initial.valid {
+        if !initial_gal.is_finite() || !initial.valid {
             return;
         }
         self.plan = *initial;
-        self.proposed = clamp(remaining, 0.0, USABLE_GAL);
+        self.proposed = clamp(initial_gal, 0.0, USABLE_GAL);
         self.original = self.proposed;
+        self.prior_fuel = self.proposed;
         self.stage = if direct { 2 } else { 1 };
         self.from_map = compact;
     }
 
-    /// The selected field's value.
-    pub fn value(&mut self) -> &mut f64 {
-        if self.field == 6 {
-            &mut self.plan.reserve_gal
-        } else {
-            &mut self.plan.load[self.field as usize]
+    /// Cursor order on the GCU 479. Keep the public seat and reserve
+    /// identifiers stable even though the two fuel entries come first.
+    const ORDER: [i32; 8] = [7, 6, 0, 1, 2, 3, 4, 5];
+
+    fn advance(&mut self, forward: bool) {
+        let i = Self::ORDER
+            .iter()
+            .position(|&id| id == self.field)
+            .unwrap_or(0);
+        let n = Self::ORDER.len();
+        self.field = Self::ORDER[(i + if forward { 1 } else { n - 1 }) % n];
+    }
+
+    /// The selected field's value, always in pounds.
+    fn value(&mut self) -> &mut f64 {
+        match self.field {
+            7 => &mut self.plan.taxi_lb,
+            6 => &mut self.plan.reserve_lb,
+            i => &mut self.plan.load[i as usize],
         }
     }
 
@@ -300,7 +336,6 @@ impl Editor {
             *self.value() = self.prior;
         }
         self.editing = false;
-        self.decimal = false;
         self.typed = -1;
     }
 
@@ -314,7 +349,7 @@ impl Editor {
     pub fn edit(&mut self, code: i32) {
         if code == 19 {
             if self.field < 0 {
-                self.field = 0;
+                self.field = Self::ORDER[0];
             } else {
                 self.close_cursor();
             }
@@ -325,6 +360,7 @@ impl Editor {
         }
         if code == 17 {
             self.finish(true);
+            self.advance(true);
             return;
         }
         if code == 18 {
@@ -337,47 +373,29 @@ impl Editor {
         }
         if code == 15 || code == 16 {
             self.finish(false);
-            self.field = (self.field + if code == 15 { 1 } else { 6 }) % 7;
+            self.advance(code == 15);
             return;
         }
-        if !(code == 13 || code == 14 || (20..=31).contains(&code)) {
+        if !matches!(code, 13 | 14 | 20..=29 | 31) {
             return;
         }
-        let reserve = self.field == 6;
-        let ceiling = if reserve { USABLE_GAL } else { 999.0 };
-        if code == 30 && !reserve {
-            return;
-        }
+        let ceiling = if self.field >= 6 {
+            USABLE_GAL * FUEL_LB_PER_GAL
+        } else {
+            999.0
+        };
         if !self.editing {
             self.prior = *self.value();
             self.editing = true;
         }
         if code == 13 || code == 14 {
-            self.decimal = false;
             self.typed = -1;
             let step = if code == 13 { 1.0 } else { -1.0 };
             let v = self.value();
             *v = clamp(v.round() + step, 0.0, ceiling);
         } else if code == 31 {
-            if self.decimal {
-                self.decimal = false;
-                let v = self.value();
-                *v = v.floor();
-            } else {
-                self.typed = (*self.value() as i32) / 10;
-                let typed = self.typed;
-                *self.value() = f64::from(typed);
-            }
-        } else if code == 30 {
-            if self.typed < 0 {
-                self.typed = 0;
-            }
-            let typed = self.typed;
-            *self.value() = f64::from(typed);
-            self.decimal = true;
-        } else if self.decimal {
-            let typed = self.typed;
-            *self.value() = min(ceiling, f64::from(typed) + f64::from(code - 20) / 10.0);
+            self.typed = (*self.value() as i32) / 10;
+            *self.value() = f64::from(self.typed);
         } else {
             let next = max(0, self.typed).wrapping_mul(10).wrapping_add(code - 20);
             if f64::from(next) <= ceiling {
@@ -385,6 +403,15 @@ impl Editor {
                 *self.value() = f64::from(next);
             }
         }
+    }
+
+    /// Discard the fuel proposal if its data source fails. Keep seats,
+    /// reserves, graph and cursor independent of the lost flow indication.
+    pub fn discard_fuel(&mut self) {
+        self.changed_fuel = false;
+        self.proposed = self.original;
+        self.prior_fuel = self.original;
+        self.stage = 2;
     }
 
     /// Close the editor without changes.
@@ -404,7 +431,7 @@ impl Editor {
             return false;
         }
         if self.stage == 1 {
-            if code == 18 || code == 10 {
+            if code == 18 {
                 self.cancel();
                 return false;
             }
@@ -412,7 +439,11 @@ impl Editor {
                 self.stage = 2;
                 return false;
             }
-            if code == 2 {
+            if code == 10 {
+                // Undo stays here and refers to this visit. FUEL from
+                // W&B starts another comparison against the pending value.
+                self.proposed = self.prior_fuel;
+            } else if code == 2 {
                 self.proposed = USABLE_GAL;
             } else if code == 3 {
                 self.proposed = 26.0;
@@ -426,7 +457,7 @@ impl Editor {
             } else {
                 return false;
             }
-            self.changed_fuel = true;
+            self.changed_fuel = (self.proposed - self.original).abs() > 1e-6;
             return false;
         }
         if self.graph {
@@ -448,6 +479,7 @@ impl Editor {
             if code == 3 {
                 self.graph = true;
             } else {
+                self.prior_fuel = self.proposed;
                 self.stage = 1;
             }
         } else if code == 11 {
@@ -463,18 +495,27 @@ impl Editor {
         false
     }
 
+    /// Current fuel after applying the proposed initial amount. Counted
+    /// gallons do not reset as the pilot edits the ramp quantity.
+    pub fn current_fuel(&self, initial: f64, used: f64) -> f64 {
+        let start = if self.changed_fuel {
+            self.proposed
+        } else {
+            initial
+        };
+        if start.is_finite() && start >= 0.0 && used.is_finite() && used >= 0.0 {
+            (start - used).max(0.0)
+        } else {
+            f64::NAN
+        }
+    }
+
     /// Calculator inputs for the plan and the live fuel state.
-    pub fn inputs(
-        &self,
-        initial: f64,
-        remaining: f64,
-        flow: f64,
-        ete: f64,
-        airborne: bool,
-    ) -> Inputs {
+    pub fn inputs(&self, initial: f64, used: f64, flow: f64, ete: f64, airborne: bool) -> Inputs {
         Inputs {
             load: self.plan.load,
-            reserve_gal: self.plan.reserve_gal,
+            reserve_gal: self.plan.reserve_gal(),
+            taxi_lb: self.plan.taxi_lb,
             // Without an explicit fuel proposal, loading edits and page views
             // must never restart the fuel-used clock. Ramp stays fixed.
             initial_gal: if self.changed_fuel {
@@ -482,11 +523,7 @@ impl Editor {
             } else {
                 initial
             },
-            remaining_gal: if self.changed_fuel {
-                self.proposed
-            } else {
-                remaining
-            },
+            remaining_gal: self.current_fuel(initial, used),
             gph: flow,
             hours: ete,
             airborne,

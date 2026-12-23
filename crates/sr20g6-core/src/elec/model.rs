@@ -175,6 +175,7 @@ pub struct Model {
     /// Steps that kept the last solution.
     pub unsolved: i32,
     siemens: [f64; CBS],
+    display_feeds: [Option<Breaker>; 3],
     diode_on: [bool; 4],
     external_blocked: bool,
     stale: bool,
@@ -185,7 +186,7 @@ impl Default for Model {
         let mut model = Self {
             battery: [
                 Battery::new(11.0, 0.035, 11.0, 25.0, 25.7),
-                Battery::new(7.0, 0.09, 0.35, 10.0, 25.2),
+                Battery::essential_pair(),
             ],
             alternator: [
                 Alternator::new(100.0, 27.7, 450.0),
@@ -217,6 +218,7 @@ impl Default for Model {
             passes: 0,
             unsolved: 0,
             siemens: [0.0; CBS],
+            display_feeds: [None; 3],
             diode_on: [false; 4],
             external_blocked: false,
             stale: false,
@@ -307,8 +309,14 @@ impl Model {
         let hold = |closed: bool, coil: f64| coil > if closed { 11.0 } else { 16.0 };
         self.relay_external = inputs.external && inputs.bat1;
         self.relay_bat1 = inputs.bat1 && hold(self.relay_bat1, self.v[Node::Bat as usize]);
-        self.relay_bat2 =
-            inputs.bat2 && !inputs.bat_failed[1] && hold(self.relay_bat2, self.battery[1].volts);
+        // Model usable energy exhaustion at the end of the NP curve.
+        // Resting volts alone must not reconnect an empty source. A
+        // powered ESS bus can still recharge the pair through this path.
+        let pair = &self.battery[1];
+        self.relay_bat2 = inputs.bat2
+            && !inputs.bat_failed[1]
+            && hold(self.relay_bat2, pair.volts)
+            && (pair.soc > 0.0 || self.v[Node::Ess1 as usize] > pair.emf());
         if !inputs.start {
             self.stalled = false;
         } else if self.relay_start && self.v[Node::Relay as usize] < 11.0 {
@@ -345,19 +353,20 @@ impl Model {
         self.finish(dt, inputs);
     }
 
-    fn feed(&self, a: Breaker, b: Breaker) -> Option<Breaker> {
+    fn feed(&self, a: Breaker, b: Breaker, previous: Option<Breaker>) -> Option<Breaker> {
         let ua = self.usable(a);
         let ub = self.usable(b);
         if ua && ub {
-            return Some(
-                if self.v[BREAKERS[a as usize].bus as usize]
-                    >= self.v[BREAKERS[b as usize].bus as usize]
-                {
-                    a
-                } else {
-                    b
-                },
-            );
+            // One display's load can reverse a few millivolts of bus
+            // difference, sending the same load back every frame. Retain
+            // a valid source within this estimated transfer deadband.
+            const TRANSFER_V: f64 = 0.075;
+            let diff =
+                self.v[BREAKERS[a.index()].bus as usize] - self.v[BREAKERS[b.index()].bus as usize];
+            if diff.abs() <= TRANSFER_V && (previous == Some(a) || previous == Some(b)) {
+                return previous;
+            }
+            return Some(if diff >= 0.0 { a } else { b });
         }
         if ua {
             Some(a)
@@ -370,18 +379,21 @@ impl Model {
 
     // Amps at 28 V on each breaker. Electronics hold their power as the
     // voltage moves. Motors, heaters and coils behave as resistors.
-    // The standing loads are sized so that BAT 1 alone with the avionics on
-    // discharges at about 8.5 A: AMM 24-30 allows 0 to 10 A in that check.
+    // Check the combined load against AMM 24-30 (BAT 1, avionics on).
+    // See electrics.md for the equipment configuration and estimates.
     fn demand(&mut self, inputs: &Inputs) {
         use Breaker::*;
         let mut d = Demand {
             want: [0.0; CBS],
             electronic: [false; CBS],
         };
-        let display = 1.0 + if inputs.oat_c <= -15.0 { 1.0 } else { 0.0 };
-        let pfd_feed = self.feed(PfdA, PfdB);
-        let mfd_feed = self.feed(MfdA, MfdB);
-        let stby_feed = self.feed(StbyA, StbyB);
+        // The panel has 12-inch screens. Estimate the GDU 1250A draw
+        // between the two sizes in Garmin 190-00716-N1, Table 2-1.
+        let display = if inputs.oat_c <= -15.0 { 1.02 } else { 0.78 };
+        let pfd_feed = self.feed(PfdA, PfdB, self.display_feeds[0]);
+        let mfd_feed = self.feed(MfdA, MfdB, self.display_feeds[1]);
+        let stby_feed = self.feed(StbyA, StbyB, self.display_feeds[2]);
+        self.display_feeds = [pfd_feed, mfd_feed, stby_feed];
         self.pfd = pfd_feed.is_some();
         self.mfd = mfd_feed.is_some();
         self.standby = stby_feed.is_some();
@@ -392,14 +404,34 @@ impl Model {
             d.unit(cb, display);
         }
         if let Some(cb) = stby_feed {
-            d.unit(cb, 0.2);
+            // MD302 guide 9017846 Rev K, nominal power on one feed.
+            d.unit(cb, 6.0 / 28.0);
         }
-        d.plain(ConvLights, 0.02);
-        d.plain(AcCond, if inputs.cooling { 11.0 } else { 0.0 });
-        d.plain(AcCompr, if inputs.cooling { 3.0 } else { 0.0 });
+        // Estimated LED loads at 28 V in addition to the controller's
+        // standing draw. The permanently fed branch has its own fuse.
+        let [interior, steps, baggage, ground] = inputs.convenience;
+        d.plain(
+            ConvLights,
+            0.02 + if interior { 0.55 } else { 0. }
+                + if steps { 0.20 } else { 0. }
+                + if baggage { 0.16 } else { 0. }
+                + if ground { 0.24 } else { 0. }
+                + 0.40 * clamp(inputs.halo, 0., 1.),
+        );
+        // The knob is a request. Use the same available-bus test as the
+        // display feeds. With no controller or fan there is no blower
+        // demand. Treat the two cooling loads as a single enabled cycle.
+        let fan = if self.usable(CabinAir) && self.usable(CabinFan) {
+            clamp(inputs.fan, 0.0, 3.0)
+        } else {
+            0.0
+        };
+        let cooling = inputs.cooling && fan > 0.0 && self.usable(AcCond) && self.usable(AcCompr);
+        d.plain(AcCond, if cooling { 11.0 } else { 0.0 });
+        d.plain(AcCompr, if cooling { 3.0 } else { 0.0 });
         d.plain(Alt1Field, self.alternator[0].field);
         d.plain(Alt2Field, self.alternator[1].field);
-        d.plain(CabinFan, 3.2 * clamp(inputs.fan, 0.0, 3.0));
+        d.plain(CabinFan, 3.2 * fan);
         d.plain(Starter, if inputs.start { 0.8 } else { 0.0 });
         d.plain(Fan1, 0.25);
         d.plain(Fan2, 0.25);
@@ -409,14 +441,28 @@ impl Model {
         d.plain(Flaps, if inputs.flaps_moving { 6.5 } else { 0.08 });
         // Both wing tip lights, straight from the breaker (AMM 33-40).
         d.unit(Landing, if inputs.landing { 4.0 } else { 0.0 });
-        d.unit(Evs, 0.1);
-        d.unit(Usb, 0.2 + if inputs.accessory { 36.0 / 28.0 } else { 0.0 });
-        d.unit(Gia1, 0.55);
-        d.unit(Gia2, 0.55);
-        d.unit(Com1, 0.15);
-        d.unit(Com2, 0.15);
-        d.unit(Adahrs1, 0.2);
-        d.unit(Adahrs2, 0.2);
+        // The camera is absent. The breaker and its supply remain available.
+        // AMM 24-50: two dual outlets and the 12 V / headset power card.
+        // Comparable no-load budgets, see electrics.md. No headset fitted.
+        const OUTLETS_IDLE: f64 = 2. * 0.025 + 0.080;
+        d.unit(
+            Usb,
+            OUTLETS_IDLE + if inputs.accessory { 36.0 / 28.0 } else { 0.0 },
+        );
+        // GIA 63W installation requirements, 190-00303-05 §1.4.10.
+        // Model P605 without superflags, P601 at an estimated receive
+        // load or the documented transmit ceiling. Independent breakers.
+        for (i, (gia, radio, adahrs)) in [(Gia1, Com1, Adahrs1), (Gia2, Com2, Adahrs2)]
+            .into_iter()
+            .enumerate()
+        {
+            d.unit(gia, 27.5 / 28.0);
+            // GIA 63W, P601 budget at 27.5 V for receive or transmit.
+            let com = if inputs.com_tx[i] { 4.3 } else { 0.3 };
+            d.unit(radio, com * 27.5 / 28.0);
+            // One GSU 75 and GMU 44 per side, 190-01639-00 §1.4.
+            d.unit(adahrs, 0.38 * 27.5 / 28.0);
+        }
         d.plain(Pump, if inputs.pump { 3.0 } else { 0.0 });
         d.unit(Gea, 0.2);
         d.plain(Stall, 0.1);
@@ -431,7 +477,8 @@ impl Model {
         d.unit(Dme, 0.1);
         d.unit(Audio, 0.4);
         d.unit(Datalink, 0.25);
-        d.unit(Xpndr, 0.5);
+        // GTX 345 typical, external position source (190-00734-11).
+        d.unit(Xpndr, 0.36);
         d.unit(Traffic, 0.2);
         for (i, cb) in Breaker::ALL.iter().enumerate() {
             let bus = BREAKERS[i].bus as usize;
@@ -509,7 +556,7 @@ impl Model {
         let bat1_on = !inputs.bat_failed[0];
         let bat2_on = self.relay_bat2 && !self.open(Breaker::Bat2) && !gone[2];
         let bat1_ohms = self.battery[0].resistance();
-        let bat2_ohms = self.battery[1].resistance() + 0.02;
+        let bat2_ohms = self.battery[1].resistance() + super::BAT2_WIRING_OHMS;
         // Starter back EMF. Held on with the engine running it spins free.
         let back = clamp(0.02 * inputs.rpm, 0.0, 14.0);
         // Diodes, charge limits and alternator limits each have a few linear
@@ -807,8 +854,7 @@ impl Model {
                 a.over_s = 0.0;
             }
         }
-        for b in &mut self.battery {
-            b.integrate(dt);
-        }
+        self.battery[0].advance(dt, self.starter_amps);
+        self.battery[1].integrate(dt);
     }
 }

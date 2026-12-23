@@ -42,26 +42,43 @@ impl WarmIntake {
             let hot = clamp((oil_f - 85.0) / 25.0, 0.0, 1.0);
             self.film += (0.25 * hot - self.film) * (1.0 - (-dt / 2.0).exp());
         } else if !running {
-            self.film *= (-dt / 240.0).exp();
-            if engage {
-                self.delivered = if ground
-                    && pressure > 5.0
-                    && mixture < 0.05
-                    && native >= 0.0
-                    && native < 0.001
-                    && self.film > 0.01
-                    && oil_f > 85.0
-                {
-                    self.film
-                } else {
-                    0.0
-                };
-                self.film = 0.0;
-                return self.delivered;
-            }
+            // A very wet port loses the excess quickly. Retained film
+            // loses a finite amount per second even below that level.
+            // These are simulator units, not a measured mass of fuel.
+            let excess = (self.film - 0.18).max(0.);
+            let drain = excess * (1. - (-dt / 45.).exp());
+            self.film = (self.film - drain - 0.00016 * dt).max(0.);
+        }
+        if engage {
+            self.delivered = if !running
+                && ground
+                && pressure > 5.0
+                && mixture < 0.05
+                && native >= 0.0
+                && native < 0.001
+                && self.film > 0.01
+                && oil_f > 85.0
+            {
+                self.film
+            } else {
+                0.0
+            };
+            self.film = 0.0;
+            return self.delivered;
         }
         0.0
     }
+}
+
+/// Blade rate demand in degrees/s, before oil pressure and failures. Above
+/// the cruise detent, more lead counters the faster acceleration under power.
+/// Increase proportional gain only on the coarse side so that advancing the
+/// lever does not drive the blades harder into fine pitch. Differentiate
+/// measured RPM to avoid a kick when the set speed changes.
+pub fn governor_demand(rpm: f64, target: f64, rpm_per_s: f64) -> f64 {
+    let travel = clamp((target - 2500.0) / 200.0, 0.0, 1.0);
+    let error = rpm - target;
+    0.025 * error + 0.040 * travel * max(error, 0.0) + (0.003 + 0.006 * travel) * rpm_per_s
 }
 
 /// The oil governor only drives pitch coarser when pressure is available.
@@ -144,7 +161,10 @@ impl EngineTransients {
             }
         } else {
             // POH 4-11 between attempts, 3-35 after prolonged engagement.
-            if self.was_cranking && !s.running {
+            // A wet engine can still report combustion on the release
+            // frame. A held attempt cannot sustain itself without the
+            // starter and requires the same cooling interval as a dry one.
+            if self.was_cranking && (!s.running || s.held.is_some()) {
                 self.cooldown_s = max(self.cooldown_s, 30.0);
             }
             self.cooldown_s = max(0.0, self.cooldown_s - dt);

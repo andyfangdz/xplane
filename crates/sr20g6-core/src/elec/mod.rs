@@ -2,8 +2,8 @@
 //! set points: AMM 12137-002 (the G6 manual) 24-00, 24-30 with figure
 //! 24-30-1, 24-40 and 24-50, and POH 11934-005 Reissue A, 7-46..7-57 with
 //! figure 7-11. Where the two differ the AMM is followed: it is later and
-//! its drawing agrees with its text. Load currents, battery curves and
-//! alternator output against RPM are estimates: see electrics.md.
+//! its drawing agrees with its text. See electrics.md for the load estimates,
+//! the BAT 2 endurance fit and the alternator curves.
 //! No simulator calls here. The electrics adapter connects this to X-Plane.
 
 mod model;
@@ -408,6 +408,8 @@ pub struct Inputs {
     pub landing: bool,
     /// Pitot heat on.
     pub pitot: bool,
+    /// COM 1 and COM 2 actively transmitting, independent of audio selection.
+    pub com_tx: [bool; 2],
     /// Fuel pump on.
     pub pump: bool,
     /// Ice lights on.
@@ -428,6 +430,10 @@ pub struct Inputs {
     pub fan: f64,
     /// Panel and cabin lighting, 0..1.
     pub dimmer: f64,
+    /// Dome/footwells, steps, baggage, wingtip ground lights.
+    pub convenience: [bool; 4],
+    /// Recognition lights, dimmed by the glare shield photocell, 0..1.
+    pub halo: f64,
     // Faults.
     /// Alternator failed.
     pub alt_failed: [bool; 2],
@@ -457,6 +463,7 @@ impl Default for Inputs {
             strobe: false,
             landing: false,
             pitot: false,
+            com_tx: [false; 2],
             pump: false,
             ice: false,
             cooling: false,
@@ -467,6 +474,8 @@ impl Default for Inputs {
             accessory: false,
             fan: 0.0,
             dimmer: 0.0,
+            convenience: [false; 4],
+            halo: 0.0,
             alt_failed: [false; 2],
             bat_failed: [false; 2],
             group_failed: [false; 3],
@@ -476,9 +485,46 @@ impl Default for Inputs {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Discharge {
+    Peukert,
+    EssentialPair,
+}
+
+/// BAT 2 wiring in series with the two batteries.
+const BAT2_WIRING_OHMS: f64 = 0.02;
+
+/// Empirical charge acceptance after a BAT 1 start. These terms change
+/// the current the circuit can deliver. They add no stored energy.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Crank {
+    /// Share of the recent discharge that followed a heavy starter draw.
+    pulse: f64,
+    /// Recent Ah still contributing to the short recovery.
+    fast_ah: f64,
+    /// Long recovery amplitude, normalized to a full start.
+    slow: f64,
+}
+
+impl Crank {
+    const EMPTY: Self = Self {
+        pulse: 0.,
+        fast_ah: 0.,
+        slow: 0.,
+    };
+
+    /// Split recent discharge just once, on the first positive current.
+    /// Use the same prospective split in the network solve.
+    fn split(self, recent: f64) -> (f64, f64) {
+        let starting = recent * self.pulse;
+        (recent - starting, self.fast_ah + starting)
+    }
+}
+
 /// A battery and its state of charge.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Battery {
+    curve: Discharge,
     /// Capacity, quoted at `rate_amps`. Faster discharge returns less.
     pub amp_hours: f64,
     /// Internal resistance when charged.
@@ -489,10 +535,11 @@ pub struct Battery {
     pub max_charge: f64,
     /// Volts under a light load when charged.
     pub full: f64,
-    /// State of charge, 0..1.
+    /// Fraction of the modeled service charge remaining, 0..1.
     pub soc: f64,
     /// Ah drawn recently, which a charger returns quickly.
     pub surface: f64,
+    crank: Crank,
     /// Amps, charging is positive.
     pub amps: f64,
     /// Terminal volts.
@@ -511,6 +558,7 @@ impl Battery {
         full: f64,
     ) -> Self {
         Self {
+            curve: Discharge::Peukert,
             amp_hours,
             ohms,
             rate_amps,
@@ -518,15 +566,55 @@ impl Battery {
             full,
             soc: 1.0,
             surface: 0.0,
+            crank: Crank::EMPTY,
             amps: 0.0,
             volts: 0.0,
             limited: false,
         }
     }
 
+    /// Two 12 V, 7 Ah blocks in series (POH 7-46).
+    const fn essential_pair() -> Self {
+        Self {
+            curve: Discharge::EssentialPair,
+            ..Self::new(7.0, 0.09, 0.35, 10.0, 25.2)
+        }
+    }
+
+    /// Installed endurance calibration, distinct from a battery's rated Ah.
+    /// At the 1.38 reference load the bench curve gives about 70 minutes.
+    /// POH 3-13 gives ~30 minutes on the PFD. Fit a single usable fraction
+    /// for *all* BAT 2 charging and discharging, including partial loads.
+    /// This is a simulation assumption, not a measured battery condition.
+    fn service_ah(&self) -> f64 {
+        match self.curve {
+            Discharge::Peukert => self.amp_hours,
+            Discharge::EssentialPair => self.amp_hours * 0.435,
+        }
+    }
+
+    /// Genesis NP application manual, Table 3. Constant-current capacities
+    /// to the published end voltages. Interpolate in amperes and continue
+    /// the existing Peukert slope beyond the highest tabulated current.
+    fn np7_capacity(out: f64) -> f64 {
+        const POINTS: [(f64, f64); 5] =
+            [(0.35, 7.0), (0.65, 6.5), (1.2, 6.0), (1.8, 5.4), (4.2, 4.2)];
+        if out <= POINTS[0].0 {
+            return POINTS[0].1;
+        }
+        for &[(a, lo), (b, hi)] in POINTS.array_windows() {
+            if out <= b {
+                return lo + (hi - lo) * (out - a) / (b - a);
+            }
+        }
+        4.2 * (4.2 / out).powf(0.25)
+    }
+
     /// Open-circuit volts.
     pub fn emf(&self) -> f64 {
-        if self.soc > 0.1 {
+        // The NP pair still has open-circuit voltage when its service
+        // reserve runs out (EnerSys Fig. 6). Keep the BAT 1 starter model.
+        if self.curve == Discharge::EssentialPair || self.soc > 0.1 {
             self.full - 2.4 * (1.0 - self.soc)
         } else {
             10.0 + 10.0 * (self.full - 12.16) * self.soc
@@ -535,44 +623,91 @@ impl Battery {
 
     /// A discharged battery sags much further under the same load.
     pub fn resistance(&self) -> f64 {
-        self.ohms * (1.0 + 3.0 * (1.0 - self.soc) * (1.0 - self.soc))
+        let base = self.ohms * (1.0 + 3.0 * (1.0 - self.soc) * (1.0 - self.soc));
+        // Approximate the knee under load in the last 10%. At 4.2 A
+        // the empty pair reaches 1.60 V/cell (Table 3) including wiring:
+        // 22.8 V - 4.2 A * (0.36 + 0.48 + 0.02) ohm = 19.19 V.
+        match self.curve {
+            Discharge::Peukert => base,
+            Discharge::EssentialPair => base + 0.48 * max(0.0, 1.0 - 10.0 * self.soc),
+        }
     }
 
     /// Charging amps it accepts now.
     pub fn acceptance(&self) -> f64 {
-        min(
-            self.max_charge,
-            self.amp_hours * (0.03 + 2.5 * (1.0 - self.soc)) + 80.0 * self.surface,
-        )
+        let (ordinary, fast) = self.crank.split(self.surface);
+        let base = self.amp_hours * (0.03 + 2.5 * (1.0 - self.soc));
+        let recovery = (8. / 0.14) * fast + 2. * self.crank.slow;
+        min(self.max_charge, base + 80. * ordinary + recovery)
     }
 
     /// Amps of capacity used by a discharge of `out` amps.
     pub fn drain(&self, out: f64) -> f64 {
-        out * max(1.0, out / self.rate_amps).powf(0.25)
+        match self.curve {
+            Discharge::Peukert => out * max(1.0, out / self.rate_amps).powf(0.25),
+            Discharge::EssentialPair => out * self.amp_hours / Self::np7_capacity(out),
+        }
     }
 
     /// Moves the charge on by `dt` seconds at the present current.
     pub fn integrate(&mut self, dt: f64) {
+        self.advance(dt, 0.);
+    }
+
+    fn advance(&mut self, dt: f64, starter_amps: f64) {
+        if !dt.is_finite() || dt <= 0. {
+            return;
+        }
         if self.amps < 0.0 {
-            self.soc -= self.drain(-self.amps) * dt / 3600.0 / self.amp_hours;
+            self.soc -= self.drain(-self.amps) * dt / 3600.0 / self.service_ah();
+            // Include only current the battery actually supplied. A starter
+            // on external power may draw little or nothing from BAT 1.
+            if starter_amps > 0. && self.curve == Discharge::Peukert {
+                // About 300 A s flowed through the starter in the reference
+                // simulator start. Shorter cranks scale down continuously.
+                let pulse = min(starter_amps, -self.amps) * dt / 300.;
+                self.crank.pulse = min(1., self.crank.pulse + pulse);
+                self.crank.slow = min(1., self.crank.slow + pulse);
+            }
             self.surface = min(
-                0.03 * self.amp_hours,
+                max(0., 0.03 * self.amp_hours - self.crank.fast_ah),
                 self.surface - self.amps * dt / 3600.0,
             );
-        } else {
-            self.soc += 0.95 * self.amps * dt / 3600.0 / self.amp_hours;
-            self.surface = max(0.0, self.surface - self.amps * dt / 3600.0);
+        } else if self.amps > 0. {
+            let (ordinary, fast) = self.crank.split(self.surface);
+            if fast > 0. || self.crank.slow > 0. {
+                // The recorder fit assumes spare charging capacity. At low
+                // idle, only the delivered share can relax the response.
+                let elapsed = dt * clamp(self.amps / self.acceptance(), 0., 1.);
+                self.crank.fast_ah = fast * (-elapsed / 24.).exp();
+                self.crank.slow *= (-elapsed / 1400.).exp();
+                self.crank.pulse = 0.;
+            }
+            self.soc += 0.95 * self.amps * dt / 3600.0 / self.service_ah();
+            self.surface = max(0.0, ordinary - self.amps * dt / 3600.0);
         }
         self.soc = clamp(self.soc, 0.0, 1.0);
     }
 
-    /// Minutes left at the present discharge, or -1 when not discharging.
+    /// Minutes at the present load, or -1 when not discharging. BAT 2
+    /// normally supplies regulated electronics. Project their power at
+    /// half the remaining charge so falling volts raise the forecast amps.
+    /// This estimate is read-only. Actual dropout follows the circuit.
     pub fn minutes(&self) -> f64 {
-        if self.amps < -0.05 {
-            60.0 * self.soc * self.amp_hours / self.drain(-self.amps)
-        } else {
-            -1.0
+        if self.amps >= -0.05 {
+            return -1.0;
         }
+        let mut amps = -self.amps;
+        if self.curve == Discharge::EssentialPair && self.volts > 0.0 {
+            let mut mid = *self;
+            mid.soc *= 0.5;
+            let open = mid.emf();
+            let resistance = mid.resistance() + BAT2_WIRING_OHMS;
+            let watts = amps * self.volts;
+            let volts = 0.5 * (open + max(0.0, open * open - 4.0 * resistance * watts).sqrt());
+            amps = watts / max(11.0, volts);
+        }
+        60.0 * self.soc * self.service_ah() / self.drain(amps)
     }
 }
 

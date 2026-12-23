@@ -27,6 +27,8 @@ pub enum Action {
     ResetBreakers,
     /// Connect or remove external power.
     GroundPower,
+    /// Set the overhead convenience lighting selector.
+    CabinLight(u8),
 }
 
 /// One command to create.

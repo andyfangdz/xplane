@@ -1,4 +1,4 @@
-//! Flap lift and pitching moment by flap position.
+//! Flap lift, drag and pitching moment by flap position.
 //!
 //! X-Plane has one built-in lift curve for every flap and the aircraft file
 //! only scales it: lift grows in proportion to deflection up to 20 degrees,
@@ -28,12 +28,13 @@ impl Curve {
     }
 }
 
-/// X-Plane's flap lift and moment coefficients (`acf_flap_cl` and
-/// `acf_flap_cm`) for the SR20.
+/// X-Plane's flap lift, drag and moment scales for the SR20.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Flaps {
     /// Scale on X-Plane's flap lift curve.
     pub lift: Curve,
+    /// Drag scale. X-Plane applies the deflection law, including zero at clean.
+    pub drag: Curve,
     /// Moment coefficient, negative nose down.
     pub moment: Curve,
 }
@@ -45,8 +46,15 @@ impl Default for Flaps {
                 half: 0.65,
                 full: 0.86,
             },
+            // Separate scales for the two climb configurations. The native
+            // flap model handles partial deployment through the first notch.
+            drag: Curve {
+                half: 0.044,
+                full: 0.062,
+            },
             moment: Curve {
-                half: -0.20,
+                // Retraction and extension are paired in airframe.md.
+                half: -0.25,
                 full: -0.40,
             },
         }
@@ -59,6 +67,9 @@ impl Flaps {
         [self.lift.half, self.lift.full]
             .iter()
             .all(|v| (0.2..=1.5).contains(v))
+            && [self.drag.half, self.drag.full]
+                .iter()
+                .all(|v| (0.0..=0.2).contains(v))
             && [self.moment.half, self.moment.full]
                 .iter()
                 .all(|v| (-1.0..=0.0).contains(v))

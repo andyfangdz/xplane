@@ -15,6 +15,9 @@ crate-type = ["cdylib", "rlib"]
 # src/study/preview.rs and src/eis/pages/tests.rs. They link the simulator's SDK
 # through the shared rasteriser, so they stay out of the ordinary test build.
 preview = []
+# Compare the later 1.38U rebound experiment offline. The systems
+# aircraft uses the same gear as the frozen 1.38V by default.
+rebound-138u = []
 
 [dependencies]
 sr20g6-core = { path = "../../crates/sr20g6-core" }

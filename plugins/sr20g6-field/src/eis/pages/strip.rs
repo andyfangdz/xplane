@@ -32,7 +32,7 @@ const LARGE: i32 = 14;
 /// A reading right-aligned at the margin so its digits stay put as it changes
 /// sign or gains a digit. Leaves a few pixels around red and amber backgrounds.
 #[allow(clippy::too_many_arguments)]
-fn digits(
+pub(super) fn digits(
     p: &mut Pen,
     baseline: f32,
     step: i32,
@@ -45,12 +45,12 @@ fn digits(
     let mut step = step;
     let unit = step as f32;
     if failed || !value.is_finite() || band == Band::Invalid {
-        p.flag(121.0, baseline - 0.74 * unit, 18.0, 0.68 * unit);
+        p.flag(right - 22.0, baseline - 0.74 * unit, 18.0, 0.68 * unit);
         return;
     }
     let n = fmt.text(value).len() as i32;
     if !(1..=6).contains(&n) {
-        p.flag(121.0, baseline - 0.74 * unit, 18.0, 0.68 * unit);
+        p.flag(right - 22.0, baseline - 0.74 * unit, 18.0, 0.68 * unit);
         return;
     }
     if n * step > 48 {
@@ -78,12 +78,12 @@ pub(super) const POWER_FIELD: [u16; 4] = [60, 8, 220, 48];
 /// from the engine pages. This one is the same reading the strip shows.
 pub(super) fn power_field(p: &mut Pen, rt: &Runtime) {
     let e = &rt.eis;
-    let power_pct = rt.flight.power_pct;
+    let power_pct = e.power_value(rt.flight.power_pct, e.bad_oat);
     let [l, t, r, b] = POWER_FIELD.map(f32::from);
     p.rect(l, t, r, b, BACKGROUND);
     // The caption keeps its place; the number grows to the left of it.
     p.text_at(137.0, 35.0, MEDIUM, WHITE, "Power", Align::Left);
-    let failed = e.bad_gea || e.bad_rpm || e.bad_map || !power_pct.is_finite();
+    let failed = !e.power_available() || !power_pct.is_finite();
     if failed {
         p.flag(107.0, 27.0, 20.0, 9.0);
         return;
@@ -92,11 +92,11 @@ pub(super) fn power_field(p: &mut Pen, rt: &Runtime) {
     p.live(|p| p.text_at(128.0, 35.0, LARGE, WHITE, &text, Align::Right));
 }
 
-fn power(p: &mut Pen, rt: &Runtime) {
+fn power(p: &mut Pen, rt: &Runtime, (bad_adc, bad_oat): (bool, bool)) {
     let e = &rt.eis;
-    let power_pct = rt.flight.power_pct;
+    let power_pct = e.power_value(rt.flight.power_pct, bad_oat);
     let scale = limits::POWER_SCALE;
-    let failed = e.bad_gea || e.bad_rpm || e.bad_map || !power_pct.is_finite();
+    let failed = e.bad_gea || bad_adc || e.bad_map || e.bad_rpm || !power_pct.is_finite();
     // A thick green band inside a white rim that turns in at both ends. The
     // pointer turns about the lower centre of the arc, inside the band.
     p.arc(
@@ -130,7 +130,7 @@ fn power(p: &mut Pen, rt: &Runtime) {
     );
 }
 
-fn fuel_bars(p: &mut Pen, rt: &Runtime, lean: f64) {
+fn fuel_bars(p: &mut Pen, rt: &Runtime, lean: f64, bad_adc: bool) {
     let e = &rt.eis;
     let f = &rt.flight;
     let el = &rt.electrics;
@@ -217,7 +217,7 @@ fn fuel_bars(p: &mut Pen, rt: &Runtime, lean: f64) {
     );
     p.layer = Layer::Background;
 
-    let scheduled = !e.bad_adc
+    let scheduled = !bad_adc
         && !e.bad_gea
         && !e.bad_flow
         && f.climb_flow > 0.0
@@ -464,18 +464,16 @@ fn temperatures(p: &mut Pen, rt: &Runtime, is_cht: bool, fuel_page: bool) {
     );
 }
 
-/// Draw the strip. `fuel_page` shortens it to clear the fuel and loading
-/// pages' softkey labels.
-pub(super) fn narrow(
+/// Common top of the engine and system strips.
+pub(super) fn upper(
     p: &mut Pen,
     rt: &Runtime,
-    lean: f64,
     alerts: &limits::Timers,
     fuel_page: bool,
+    air: (bool, bool),
 ) {
     let e = &rt.eis;
     let f = &rt.flight;
-    let el = &rt.electrics;
     p.rect(
         0.0,
         57.0,
@@ -483,7 +481,7 @@ pub(super) fn narrow(
         if fuel_page { 738.0 } else { 742.0 },
         BACKGROUND,
     );
-    power(p, rt);
+    power(p, rt, air);
     p.label(20.5, 170.0, MEDIUM, WHITE, "RPM");
     digits(
         p,
@@ -496,18 +494,34 @@ pub(super) fn narrow(
         143.0,
     );
     p.label(42.5, 200.0, MEDIUM, WHITE, "Man \"Hg");
+    let map = f.indicated_map_inhg();
     digits(
         p,
         200.0,
         MEDIUM,
-        limits::manifold(f.map_inhg),
+        limits::manifold(map),
         e.bad_gea || e.bad_map,
         Fmt::Tenths,
-        f.map_inhg,
+        map,
         143.0,
     );
+}
+
+/// Draw the strip. `fuel_page` shortens it to clear the fuel and loading
+/// pages' softkey labels.
+pub(super) fn narrow(
+    p: &mut Pen,
+    rt: &Runtime,
+    lean: f64,
+    alerts: &limits::Timers,
+    fuel_page: bool,
+    air: (bool, bool),
+) {
+    let e = &rt.eis;
+    let el = &rt.electrics;
+    upper(p, rt, alerts, fuel_page, air);
     p.rect(3.0, 209.0, 145.0, 210.0, GRAY);
-    fuel_bars(p, rt, lean);
+    fuel_bars(p, rt, lean, air.0);
     p.rect(3.0, 353.0, 145.0, 354.0, GRAY);
     p.layer = Layer::Indications;
     if !e.bad_gea && !e.bad_qty && el.imbalance != 0.0 {
@@ -522,7 +536,7 @@ pub(super) fn narrow(
         376.0,
         MEDIUM,
         Band::White,
-        e.bad_gea || e.bad_flow || !e.used_gal.is_finite() || e.used_gal < 0.0,
+        !e.used_gal.is_finite() || e.used_gal < 0.0,
         Fmt::Tenths,
         e.used_gal,
         143.0,

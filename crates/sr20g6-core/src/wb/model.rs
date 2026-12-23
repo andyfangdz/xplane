@@ -20,7 +20,7 @@ pub const FUEL_FS: f64 = 154.9;
 pub const FUEL_LB_PER_GAL: f64 = 6.0;
 /// Usable fuel, US gal.
 pub const USABLE_GAL: f64 = 56.0;
-/// Fuel burned in taxi, lb.
+/// Handbook allowance for starting, taxi and run-up, lb. Editable in W&B.
 pub const TAXI_LB: f64 = 9.0;
 /// Baggage limit, lb.
 pub const MAX_BAGGAGE_LB: f64 = 130.0;
@@ -37,6 +37,12 @@ pub const AFT_FS: f64 = 148.1;
 /// Neither the POH nor this serial block of the TCDS lists a separate
 /// zero-fuel or ramp limit. This is a planning threshold for the taxi burn.
 pub const MAX_RAMP_LB: f64 = MAX_TAKEOFF_LB + TAXI_LB;
+/// Current CG expressed as percent mean aerodynamic chord.
+/// SR20 11934-005, section 6, LEMAC 133.1 in and MAC 47.7 in.
+pub fn percent_mac(station: f64) -> f64 {
+    100.0 * (station - 133.1) / 47.7
+}
+
 /// A value that cannot be calculated.
 pub const MISSING: f64 = f64::NAN;
 
@@ -71,6 +77,8 @@ pub struct Inputs {
     pub load: [f64; 6],
     /// Planned landing reserve, US gal.
     pub reserve_gal: f64,
+    /// Planned fuel for start, taxi and run-up in pounds.
+    pub taxi_lb: f64,
     /// Fuel at engine start, US gal.
     pub initial_gal: f64,
     /// Fuel now, US gal.
@@ -88,6 +96,7 @@ impl Default for Inputs {
         Self {
             load: [0.0; 6],
             reserve_gal: 0.0,
+            taxi_lb: TAXI_LB,
             initial_gal: 0.0,
             remaining_gal: 0.0,
             gph: 0.0,
@@ -224,7 +233,9 @@ pub fn compute(input: &Inputs) -> Result {
         let fuel = input.initial_gal * FUEL_LB_PER_GAL;
         out.ramp = at_fuel(&out.zero, fuel);
         // A short fill cannot burn more taxi fuel than is on board.
-        out.takeoff = at_fuel(&out.zero, if fuel > TAXI_LB { fuel - TAXI_LB } else { 0.0 });
+        if input.taxi_lb.is_finite() && input.taxi_lb >= 0.0 {
+            out.takeoff = at_fuel(&out.zero, (fuel - input.taxi_lb).max(0.0));
+        }
     }
     if !(input.remaining_gal >= 0.0 && input.remaining_gal <= USABLE_GAL) {
         return out;

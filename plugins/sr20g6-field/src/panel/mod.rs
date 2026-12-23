@@ -202,7 +202,11 @@ fn load_comparison(rt: &Runtime) -> Page {
     let c = wb::compare(
         &measured,
         plan,
-        if preview { edit.proposed } else { wb::MISSING },
+        if preview {
+            edit.current_fuel(edit.original, rt.eis.stats.used)
+        } else {
+            wb::MISSING
+        },
     );
     let source = if !plan.valid {
         "No load entered"
@@ -459,7 +463,7 @@ pub fn page(rt: &Runtime) -> Page {
         body.push(Block::Line(vec![white(format!(
             "{} RPM      {} inHg      {} GPH      {}% shaft",
             fixed(flight.rpm, 0),
-            fixed(flight.map_inhg, 1),
+            fixed(flight.indicated_map_inhg(), 1),
             fixed(flight.gph, 1),
             fixed(flight.power_pct, 0)
         ))]));

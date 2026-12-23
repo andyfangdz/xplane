@@ -1,7 +1,8 @@
 //! Display page logic: sampling, page tracking, keys, fuel entry and weight
 //! and balance.
+use super::Backup;
 use crate::{
-    engine,
+    cas, engine,
     flight::{LB_PER_KG, num},
     runtime::Runtime,
     sim::Sim,
@@ -9,6 +10,7 @@ use crate::{
 use sr20g6_core::{
     eis::{Assist, View, data, layout, powered, valid_speed},
     num::max,
+    oil::cold_pressure,
     wb::{
         self,
         route::{self, Fix, Forecast},
@@ -23,19 +25,68 @@ const PILOT_PRIMARY: i32 = 0;
 const PILOT_APPROACH: i32 = 2;
 
 /// Number of display keys the plugin listens to.
-pub const KEY_COUNT: usize = 38;
+const PFD_FIRST: usize = 38;
+pub const KEY_COUNT: usize = PFD_FIRST + 18;
+
+/// X1000 does not export its current softkey row. Follow only the PFD
+/// menus whose first key can be mistaken for ENGINE. Both displays keep
+/// their native PFD row through a display backup transition.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Native {
+    #[default]
+    Root,
+    Inset,
+    Sensor,
+    Pfd,
+    PfdChild,
+    Xpdr,
+    Code(u8),
+}
+
+impl Native {
+    fn press(self, code: i32) -> Self {
+        use Native::*;
+        match (self, code) {
+            (Root, 2) => Inset,
+            (Root, 3) => Sensor,
+            (Root, 4) => Pfd,
+            (Root, 8) => Xpdr,
+            (Inset, 1) => Root,           // OFF
+            (Pfd, 1 | 3 | 9) => PfdChild, // SYN VIS, WIND, ALT UNIT
+            (Xpdr, 8) => Code(0),
+            (Code(3), 1..=8) => Root,
+            (Code(n), 1..=8) => Code(n + 1),
+            (Code(n), 10) => Code(n.saturating_sub(1)),
+            (Code(_), 11) => Xpdr,
+            (PfdChild, 11) => Pfd,
+            (_, 11) => Root,
+            // The dedicated CLR bezel key does not act as BACK.
+            _ => self,
+        }
+    }
+}
 
 /// State owned by the page logic that the drawing code does not read.
 #[derive(Clone, Debug)]
 pub struct Extra {
     /// For each key, whether its current press is kept from the simulator.
     pub consumed: [bool; KEY_COUNT],
+    /// The simulator owns a lower softkey row such as INSET or XPDR.
+    native: [Native; 2],
+    /// Include keys passed on to X-Plane, not just those we consume.
+    pilot_held: u32,
+    /// If a PFD key was used outside the observed rows, wait for a
+    /// new flight or display boot before initiating native commands.
+    uncertain: bool,
 }
 
 impl Default for Extra {
     fn default() -> Self {
         Self {
             consumed: [false; KEY_COUNT],
+            native: [Native::Root; 2],
+            pilot_held: 0,
+            uncertain: false,
         }
     }
 }
@@ -100,6 +151,24 @@ pub const KEYS: &[KeySpec] = &[
     keypad("sim/GPS/gcu478/inner_down", 14),
     keypad("sim/GPS/gcu478/outer_up", 15),
     keypad("sim/GPS/gcu478/outer_down", 16),
+    bezel("sim/GPS/g1000n1_softkey1"),
+    bezel("sim/GPS/g1000n1_softkey2"),
+    bezel("sim/GPS/g1000n1_softkey3"),
+    bezel("sim/GPS/g1000n1_softkey4"),
+    bezel("sim/GPS/g1000n1_softkey5"),
+    bezel("sim/GPS/g1000n1_softkey6"),
+    bezel("sim/GPS/g1000n1_softkey7"),
+    bezel("sim/GPS/g1000n1_softkey8"),
+    bezel("sim/GPS/g1000n1_softkey9"),
+    bezel("sim/GPS/g1000n1_softkey10"),
+    bezel("sim/GPS/g1000n1_softkey11"),
+    bezel(cas::SOFTKEY),
+    bezel(cas::KNOB[2].0),
+    bezel(cas::KNOB[3].0),
+    bezel(cas::KNOB[0].0),
+    bezel(cas::KNOB[1].0),
+    bezel("sim/GPS/g1000n1_ent"),
+    bezel("sim/GPS/g1000n1_clr"),
 ];
 
 const _: () = assert!(KEYS.len() == KEY_COUNT);
@@ -136,6 +205,17 @@ fn text(bytes: &[u8]) -> String {
         .position(|&byte| byte == 0)
         .unwrap_or(bytes.len());
     String::from_utf8_lossy(&bytes[..end]).into_owned()
+}
+
+/// The only native MFD page with the annunciator-test key. Read the
+/// display again on key down so a stale draw cannot consume the key.
+pub(crate) fn system_status(rt: &Runtime, view: View) -> bool {
+    let e = &rt.eis;
+    if view != View::Compact || e.editor.stage != 0 || e.overlay.integer(&*rt.sim) != 0 {
+        return false;
+    }
+    let mut title = [0; 64];
+    rt.sim.get_b(e.page.handle, 0, &mut title) > 0 && text(&title) == "AUX - SYSTEM STATUS"
 }
 
 /// The page the editor belongs on.
@@ -181,7 +261,8 @@ pub fn update_wb(rt: &mut Runtime) {
         e.saved_plan
     };
     e.wb_pilot = plan.load[0];
-    e.wb_reserve = plan.reserve_gal;
+    e.wb_reserve = plan.reserve_gal();
+    e.wb_taxi = plan.taxi_lb;
     if e.editor.stage != 2 {
         e.wb_ete = -1.0;
         e.wb_estimated = 0.0;
@@ -210,13 +291,9 @@ pub fn update_wb(rt: &mut Runtime) {
     } else {
         rt.flight.gph
     };
-    e.calculation = e.editor.inputs(
-        initial,
-        gallons(e.stats.remaining),
-        flow,
-        e.forecast.hours,
-        e.in_air,
-    );
+    e.calculation = e
+        .editor
+        .inputs(initial, e.stats.used, flow, e.forecast.hours, e.in_air);
     e.sheet_result = wb::compute(&e.calculation);
     let valid = |v: f64| if v.is_finite() { v } else { 0.0 };
     let r = &e.sheet_result;
@@ -236,20 +313,47 @@ pub fn update_wb(rt: &mut Runtime) {
     e.wb_excess = valid(r.excess_lb);
 }
 
-/// Bit mask of the GPS receivers with power and no failure.
-pub fn receiver_paths(rt: &Runtime) -> i32 {
+/// The available receiver paths and the subset trusted for navigation
+/// estimates. Neither is a satellite integrity or a RAIM measurement.
+#[derive(Default)]
+pub(super) struct Receivers {
+    pub paths: i32,
+    pub solution: i32,
+}
+
+/// The native X1000 continues to supply distance and TO during dead
+/// reckoning. An instructor's raw primary failure therefore invalidates
+/// projections even if GPS 2 is powered. Keep the path for diagnostics.
+pub(super) fn receivers(rt: &Runtime) -> Receivers {
+    use sr20g6_core::elec::Breaker;
     let sim = &*rt.sim;
     let e = &rt.eis;
+    let el = &rt.electrics;
     let mut v = [0.0_f32; 3];
     if sim.get_vf(e.bus.handle, 0, &mut v) != 3 {
-        return 0;
+        return Receivers::default();
     }
-    route::sources(
-        e.gps1.integer(sim),
-        e.gps2.integer(sim),
-        if v[2] > 12.0 { e.gia1.integer(sim) } else { 6 },
-        if v[1] > 12.0 { e.gia2.integer(sim) } else { 6 },
-    )
+    let raw = [e.gps1.integer(sim), e.gps2.integer(sim)];
+    let gps = el.gps_faults(raw).map(|failed| if failed { 6 } else { 0 });
+    let powered = |i: usize, b: Breaker| v[i] > 12.0 && (!el.warm || el.model.fed[b.index()]);
+    let paths = route::sources(
+        gps[0],
+        gps[1],
+        if powered(2, Breaker::Gia1) {
+            e.gia1.integer(sim)
+        } else {
+            6
+        },
+        if powered(1, Breaker::Gia2) {
+            e.gia2.integer(sim)
+        } else {
+            6
+        },
+    );
+    Receivers {
+        paths,
+        solution: if raw[0] == 6 { 0 } else { paths },
+    }
 }
 
 /// Hours to the end of the navigator's active flight plan, or NaN.
@@ -299,16 +403,28 @@ pub fn destination_hours(sim: &dyn Sim, active_distance_nm: f64, knots: f64) -> 
 pub fn update_route(rt: &mut Runtime, dt: f64) {
     let sim = rt.sim.clone();
     rt.eis.in_air = rt.refs.on_ground.integer(&*sim) == 0;
-    let paths = receiver_paths(rt);
+    let gps = receivers(rt);
     let e = &mut rt.eis;
-    e.gps_sources = f64::from(paths);
-    if !e.in_air || e.editor.stage != 2 || e.bad_gea || e.bad_flow {
+    // Guide table 2-3. Five simulated seconds after a known loss, not
+    // on initial acquisition or a change between two healthy receivers.
+    e.gps_recovery = if gps.solution == 0 {
+        0.0
+    } else if e.gps_seen && e.gps_solution == 0.0 {
+        5.0
+    } else {
+        (e.gps_recovery - dt).max(0.0)
+    };
+    e.gps_seen |= gps.solution != 0;
+    e.gps_sources = f64::from(gps.paths);
+    e.gps_solution = f64::from(gps.solution);
+    let need_route = e.editor.stage == 2 || e.submenu.contains(&Backup::System);
+    if !e.in_air || !need_route || e.bad_gea || e.bad_flow {
         e.forecast = Forecast::default();
         return;
     }
     e.forecast.update(
         dt,
-        paths,
+        gps.solution,
         e.gps_has_distance.integer(&*sim) == 1,
         e.gps_fromto.integer(&*sim),
         e.sequencing.integer(&*sim),
@@ -335,6 +451,14 @@ pub fn current_view(rt: &Runtime, pilot: bool) -> View {
     {
         return View::Stock;
     }
+    display_layout(rt, pilot)
+}
+
+/// Observe the physical display independently of the custom overlay.
+/// This never draws or consumes keys.
+fn display_layout(rt: &Runtime, pilot: bool) -> View {
+    let sim = &*rt.sim;
+    let e = &rt.eis;
     // The displays have independent supplies. BAT 2 can power the PFD
     // with the avionics master off and the main bus at zero (POH 7-72).
     let mut volts = [0.0_f32; 3];
@@ -353,7 +477,7 @@ pub fn current_view(rt: &Runtime, pilot: bool) -> View {
         return View::Stock;
     }
     let single = rev[if pilot { 0 } else { 1 }] != 0;
-    if !pilot && !single && sim.get_b(e.page.handle, 0, &mut title[..64]) <= 0 {
+    if !pilot && sim.get_b(e.page.handle, 0, &mut title[..64]) <= 0 && !single {
         return View::Stock;
     }
     layout(
@@ -376,6 +500,7 @@ pub fn sync_keys(rt: &mut Runtime) {
 
 /// Forget which keys are held.
 pub fn reset_keys(rt: &mut Runtime) {
+    rt.cas.ann_test = false;
     let e = &mut rt.eis;
     e.assist = Assist::default();
     e.declutter = false;
@@ -384,19 +509,44 @@ pub fn reset_keys(rt: &mut Runtime) {
     sync_keys(rt);
 }
 
+/// Disabling Field or entering replay does not reboot the X1000. Its
+/// SENSOR selections and native menu survive, unlike a Field editor.
+pub fn suspend(rt: &mut Runtime) {
+    let e = &rt.eis;
+    let (native, held, uncertain) = (e.keys.native, e.keys.pilot_held, e.keys.uncertain);
+    let (selected, count) = (e.sensors.selected, e.sensors.transfers);
+    reset(rt);
+    let e = &mut rt.eis;
+    e.keys.native = native;
+    e.keys.pilot_held = held;
+    e.keys.uncertain = uncertain;
+    e.sensors.selected = selected;
+    e.sensors.transfers = count;
+}
+
 /// Forget this flight's page state.
 pub fn reset(rt: &mut Runtime) {
     reset_keys(rt);
     let e = &mut rt.eis;
     e.delays.reset();
+    e.power = Default::default();
     e.flash_seconds = 0.0;
     e.last_baro = f64::NAN;
     e.forecast = Forecast::default();
     e.gps_sources = -1.0;
+    e.gps_solution = -1.0;
+    e.gps_seen = false;
+    e.gps_recovery = 0.0;
     e.fuel_range_nm = -1.0;
     e.fuel_economy = -1.0;
     e.fuel_endurance_hr = -1.0;
     e.stats = data::Stats::default();
+    e.meter = data::Totalizer::default();
+    e.submenu = [Backup::Normal; 2];
+    e.keys.native = [Native::Root; 2];
+    e.keys.pilot_held = 0;
+    e.keys.uncertain = false;
+    e.sensors.reset();
     e.used_gal = f64::NAN;
 }
 
@@ -449,22 +599,81 @@ pub fn sync_totalizer(rt: &mut Runtime) {
 pub fn read_totalizer(rt: &mut Runtime) {
     let sim = rt.sim.clone();
     let knots = valid_speed(
-        rt.eis.gps_sources as i32,
+        rt.eis.gps_solution as i32,
         f64::from(rt.refs.groundspeed.scalar(&*sim)) * KNOTS_PER_MPS,
     );
     let e = &mut rt.eis;
-    e.stats = if e.bad_gea || e.bad_flow {
+    let (initial, used) = e.meter.sample(
+        f64::from(e.init_kg.scalar(&*sim)) * LB_PER_KG / 6.0,
+        f64::from(e.used_kg.scalar(&*sim)) * LB_PER_KG / 6.0,
+        !e.bad_gea && !e.bad_flow,
+    );
+    e.stats = if e.bad_flow && !e.bad_gea {
+        // An isolated flow transducer failure flags its own instrument.
         data::Stats::default()
     } else {
         data::fuel(
-            f64::from(e.init_kg.scalar(&*sim)) * LB_PER_KG / 6.0,
-            f64::from(e.used_kg.scalar(&*sim)) * LB_PER_KG / 6.0,
-            rt.flight.gph,
+            initial,
+            used,
+            if e.bad_gea { f64::NAN } else { rt.flight.gph },
             knots,
         )
     };
     e.used_gal = e.stats.used;
     report_fuel(rt);
+}
+
+/// GSU 1 power loss on a normal PFD. The generic ahrs_rev command does
+/// not select the X1000 AHRS. Use the native SENSOR / AHRS2 / BACK keys
+/// only at a known root, with both primary failure flags owned by Field.
+/// The ADC is independent and remains on the pilot's selected channel.
+fn transfer(rt: &mut Runtime, dt: f64) {
+    let sim = &*rt.sim;
+    let e = &mut rt.eis;
+    let quiet = !e.keys.uncertain
+        && e.keys.pilot_held == 0
+        && e.keys.native[0] == Native::Root
+        && e.submenu[0] == Backup::Normal
+        && e.pilot_overlay.integer(sim) == 0
+        && !rt.cas.cas.window_on(true)
+        && rt.refs.paused.integer(sim) == 0
+        && rt.refs.replay.integer(sim) == 0;
+    if !e.sensors.primary_lost(sim, dt, quiet)
+        || e.adc.integer(sim) != 6
+        || e.adc2.integer(sim) != 0
+        || rt.electrics.adahrs_fed != [0.0, 1.0]
+    {
+        return;
+    }
+    let mut rev = [0; 2];
+    if sim.get_vi(e.backup.handle, 0, &mut rev) != 2
+        || rev != [0; 2]
+        || rt
+            .electrics
+            .consumers
+            .iter()
+            .filter(|c| {
+                c.a == sr20g6_core::elec::Breaker::Adahrs1 && c.fault.owned && !c.fault.held
+            })
+            .count()
+            != 2
+        || current_view(rt, true) != View::Power
+    {
+        return;
+    }
+    let commands = [3, 7, 11].map(|i| sim.find_command(KEYS[PFD_FIRST + i - 1].command));
+    if commands.iter().any(|command| command.is_null()) {
+        return;
+    }
+    // During a plugin callback the re-entrant key handler passes events
+    // through, so record the selection here. The simulator has no separate
+    // readback. The flight test also checks the native highlighted keys.
+    for command in commands {
+        sim.command_once(command);
+    }
+    let sensors = &mut rt.eis.sensors;
+    sensors.selected[0].press(7);
+    sensors.transfers += 1;
 }
 
 /// Sample the display and the indications for this frame.
@@ -511,18 +720,60 @@ pub fn sample_page(rt: &mut Runtime, dt: f64) {
     e.bad_oil_t = e.oil_t_fail.integer(sim) == 6;
     e.bad_cht = e.cht_fail.integer(sim) == 6;
     e.bad_egt = e.egt_fail.integer(sim) == 6;
-    let primary = ess && rt.electrics.adahrs_fed[0] != 0.0 && e.adc.integer(sim) != 6;
-    let secondary = m2 && rt.electrics.adahrs_fed[1] != 0.0 && e.adc2.integer(sim) != 6;
-    e.bad_adc = !primary && !secondary;
-    e.bad_oat = !(primary && e.oat1.integer(sim) != 6) && !(secondary && e.oat2.integer(sim) != 6);
+    let feeds = [
+        ess && rt.electrics.adahrs_fed[0] != 0.0,
+        m2 && rt.electrics.adahrs_fed[1] != 0.0,
+    ];
+    e.sensors
+        .sample(sim, feeds, [e.adc, e.adc2], [e.oat1, e.oat2], setting);
+    // Only a selected, working ADC can restore pressure-based figures.
+    // Preserve direct engine measurements and the independent totalizer.
+    let side = e.sensors.selected[0].adc;
+    e.bad_adc = !e.sensors.air[side];
+    e.bad_oat = !e.sensors.oat[side];
+    // Sample once for all windows and both GDUs. When a backup side
+    // retains air data it can still use the estimate independently.
+    let f = &rt.flight;
+    let powered = !e.bad_gea
+        && !e.bad_rpm
+        && !e.bad_map
+        && !e.bad_flow
+        && (0..2).any(|i| e.sensors.air[i] && e.sensors.oat[i]);
+    let estimate = if powered && f.running == 1. && !f.cranking && f.power_pct.is_finite() {
+        sr20g6_core::eis::indication::estimate(f.rpm, f.map_inhg, f.pa, f.oat, f.gph)
+    } else {
+        None
+    };
+    e.power.sample(estimate, dt);
     // The gauge follows the oil model: pressure builds after a start and
     // decays after a pump failure (engine/models.rs).
     let m = &rt.engine.models;
     e.oil_psi = if rt.refs.pump_fault.integer(sim) == 6 && m.oil_base_psi > 0.0 {
         m.oil_psi
     } else {
-        f64::from(e.pressure.first(sim)) * m.oil_factor
+        cold_pressure(
+            f64::from(e.pressure.first(sim)),
+            rt.flight.rpm,
+            rt.flight.oil_f,
+        ) * m.oil_factor
     };
+    for pilot in [true, false] {
+        let unit = usize::from(!pilot);
+        if rt.eis.submenu[unit] != Backup::Normal && current_view(rt, pilot) != View::BackupStrip {
+            leave_backup(rt, pilot);
+        }
+        // Ordinary overlays can temporarily leave our view stock. Only
+        // restart the native row for a new flight or a display reboot.
+        let e = &mut rt.eis;
+        if (if pilot { &e.pilot_overlay } else { &e.overlay }).integer(sim) < 0 {
+            e.keys.native[unit] = Native::Root;
+            if pilot {
+                e.keys.uncertain = false;
+                e.sensors.dual_seconds = 0.0;
+            }
+        }
+    }
+    transfer(rt, dt);
     update_route(rt, dt);
     let e = &mut rt.eis;
     for i in 0..3 {
@@ -551,8 +802,8 @@ pub fn sample_page(rt: &mut Runtime, dt: f64) {
     }
     if e.bad_flow && e.editor.stage != 0 {
         // Keep the seat entries and drop any fuel figure not yet committed.
-        e.editor.changed_fuel = false;
-        e.editor.stage = 2;
+        e.editor.discard_fuel();
+        e.fuel_write_error = false;
     }
     let e = &rt.eis;
     if (e.bad_gea && e.editor.stage != 0)
@@ -563,7 +814,7 @@ pub fn sample_page(rt: &mut Runtime, dt: f64) {
     }
     let e = &mut rt.eis;
     let f = &rt.flight;
-    if f.running == 0.0 || e.bad_gea || e.bad_egt || e.bad_flow {
+    if f.running == 0.0 || !e.assist_available() {
         e.assist = Assist::default();
     } else if e.assist.on {
         e.assist.sample(&f.egt_f, f.mixture, f.gph, dt);
@@ -584,8 +835,6 @@ pub fn can_set_fuel(rt: &Runtime) -> bool {
         && e.ff_fail.integer(sim) != 6
         && e.gea.integer(sim) != 6
         && e.init_kg.writable(sim)
-        && e.used_kg.writable(sim)
-        && e.engine_kg.writable(sim)
         && e.stats.remaining.is_finite()
 }
 
@@ -595,14 +844,12 @@ pub fn open_editor(rt: &mut Runtime, direct: bool, view: View) {
     import_plan(rt);
     let e = &mut rt.eis;
     e.forecast = Forecast::default();
-    let remaining = if e.bad_flow { 0.0 } else { e.stats.remaining };
+    // The initial register is independent of the live flow indication.
+    // Retain it for W&B now and for FUEL after the indication returns.
+    let initial = f64::from(e.init_kg.scalar(&*rt.sim)) * LB_PER_KG / wb::FUEL_LB_PER_GAL;
     let saved = e.saved_plan;
-    e.editor.open(
-        remaining,
-        &saved,
-        direct || e.bad_flow,
-        view == View::Compact,
-    );
+    e.editor
+        .open(initial, &saved, direct || e.bad_flow, view == View::Compact);
     sync_keys(rt);
 }
 
@@ -673,16 +920,20 @@ pub fn commit_fuel(rt: &mut Runtime) -> bool {
         return false;
     }
     let requested = (proposed * 6.0 / LB_PER_KG) as f32;
-    sim.set_vf(e.engine_kg.handle, 0, &[0.0]);
-    sim.set_f(e.used_kg.handle, 0.0);
+    // Adjust only the ramp quantity. No counter or tank reset on this
+    // page. A rejected write must leave both totals where they were.
     sim.set_f(e.init_kg.handle, requested);
     let ok = (e.init_kg.scalar(sim) - requested).abs() < 0.001
-        && e.used_kg.scalar(sim).abs() < 0.001
-        && e.engine_kg.first(sim).abs() < 0.001;
+        && e.used_kg.scalar(sim) == used
+        && e.engine_kg.first(sim) == engine;
     if !ok {
-        sim.set_vf(e.engine_kg.handle, 0, &[engine]);
-        sim.set_f(e.used_kg.handle, used);
         sim.set_f(e.init_kg.handle, initial);
+        if e.engine_kg.first(sim) != engine && e.engine_kg.writable(sim) {
+            sim.set_vf(e.engine_kg.handle, 0, &[engine]);
+        }
+        if e.used_kg.scalar(sim) != used && e.used_kg.writable(sim) {
+            sim.set_f(e.used_kg.handle, used);
+        }
     }
     // The pilot's figure stands from now on.
     rt.engine.models.totalizer_set |= ok;
@@ -711,9 +962,19 @@ pub fn handle_press(rt: &mut Runtime, code: i32) -> bool {
             e.saved_plan = e.editor.plan;
             e.saved_plan.verified = true;
             e.editor = wb::Editor::default();
+            // CONFIRM exits to NAV even when FUEL-W&B began on ENGINE.
+            // Leave the underlying map alone for AUX and startup entries.
+            if view == View::Engine {
+                let back = rt.sim.find_command(KEYS[0].command);
+                rt.sim.command_once(back);
+            }
         } else if rt.eis.editor.stage == 0 {
             rt.eis.editor = wb::Editor::default();
         }
+        return true;
+    }
+    if code == 9 && system_status(rt, view) {
+        rt.cas.ann_test = !rt.cas.ann_test;
         return true;
     }
     if view != View::Engine {
@@ -733,8 +994,12 @@ pub fn handle_press(rt: &mut Runtime, code: i32) -> bool {
     } else if code == 6 {
         let e = &mut rt.eis;
         let f = &rt.flight;
+        if !e.assist_available() || f.running == 0.0 {
+            // A blank ASSIST key must not clear DCLTR.
+            return true;
+        }
         e.declutter = false;
-        if !e.assist.on && f.running != 0.0 && !e.bad_gea && !e.bad_egt && !e.bad_flow {
+        if !e.assist.on {
             e.assist.arm(&f.egt_f, f.mixture, f.gph);
         } else {
             e.assist = Assist::default();
@@ -747,9 +1012,110 @@ pub fn handle_press(rt: &mut Runtime, code: i32) -> bool {
     true
 }
 
+/// Cancel only this display's menu when reverting or losing power. A key
+/// already held keeps its original owner until release.
+pub(super) fn leave_backup(rt: &mut Runtime, pilot: bool) {
+    let unit = usize::from(!pilot);
+    rt.eis.submenu[unit] = Backup::Normal;
+}
+
+/// Dispatch independent PFD and MFD key rows. In reversion the stock ENGINE
+/// key covers the attitude indicator with a six-cylinder page and puts RST
+/// FUEL under Back. Never let the simulator enter that page from our menu.
+fn bezel_press(rt: &mut Runtime, pilot: bool, code: i32) -> bool {
+    let view = current_view(rt, pilot);
+    let unit = usize::from(!pilot);
+    if view != View::BackupStrip {
+        leave_backup(rt, pilot);
+    }
+    if cas::shown_here(rt, pilot, view) {
+        if code == 12 {
+            if pilot {
+                return !cas::key(rt);
+            }
+            if rt.cas.cas.has_alerts() {
+                rt.cas.cas.press_on(false);
+                return true;
+            }
+        }
+        if rt.cas.cas.window_on(pilot) {
+            if (13..=16).contains(&code) {
+                return cas::turn(rt, pilot, (code - 13) as usize);
+            }
+            if !pilot && code == 18 {
+                rt.cas.cas.dismiss(false);
+                return true;
+            }
+        }
+    }
+    if view == View::Stock {
+        // A pilot can still operate SENSOR with the comparison overlay
+        // off, or while Field itself is disabled. Stay passive. Unknown
+        // pages are never used to arm a later automatic key sequence.
+        if rt.eis.registered != 0.0 && engine::matches(rt) {
+            let native = display_layout(rt, pilot);
+            if (pilot && native == View::Power)
+                || (native == View::BackupStrip && rt.eis.mode.integer(&*rt.sim) == 0)
+            {
+                observe_key(rt, unit, code);
+            }
+        }
+        return false;
+    }
+    if view != View::BackupStrip {
+        if pilot && view == View::Power {
+            observe_key(rt, unit, code);
+        }
+        return !pilot && handle_press(rt, code);
+    }
+    let e = &mut rt.eis;
+    let row = &mut e.submenu[unit];
+    if *row != Backup::Normal {
+        match code {
+            1 => *row = Backup::Engine,
+            2 => *row = Backup::System,
+            11 => *row = Backup::Normal,
+            3..=10 => {} // blank keys
+            _ => return false,
+        }
+        return true;
+    }
+    let native = &mut e.keys.native[unit];
+    if *native == Native::Root && code == 1 {
+        *row = Backup::Engine;
+        return true;
+    }
+    observe_key(rt, unit, code);
+    false
+}
+
+fn observe_key(rt: &mut Runtime, unit: usize, code: i32) {
+    let e = &mut rt.eis;
+    let native = &mut e.keys.native[unit];
+    if *native == Native::Sensor {
+        e.sensors.selected[unit].press(code);
+    }
+    *native = native.press(code);
+}
+
 /// A key event. Returns 1 to pass it on to the simulator, 0 to consume it.
 pub fn key_event(rt: &mut Runtime, index: usize, phase: KeyPhase) -> i32 {
     let key = KEYS[index];
+    if index >= PFD_FIRST {
+        let mask = 1 << (index - PFD_FIRST);
+        rt.eis.sensors.dual_seconds = 0.0;
+        if phase == KeyPhase::End {
+            rt.eis.keys.pilot_held &= !mask;
+        } else {
+            rt.eis.keys.pilot_held |= mask;
+        }
+        if phase == KeyPhase::Begin
+            && index < PFD_FIRST + 12
+            && current_view(rt, true) == View::Stock
+        {
+            rt.eis.keys.uncertain = true;
+        }
+    }
     if phase == KeyPhase::Begin {
         let consumed = if key.gcu_code != 0 {
             // The same keypad also tunes the transponder and radios.
@@ -757,7 +1123,9 @@ pub fn key_event(rt: &mut Runtime, index: usize, phase: KeyPhase) -> i32 {
                 && rt.eis.gcu_mode.integer(&*rt.sim) == 0
                 && handle_press(rt, key.gcu_code)
         } else {
-            handle_press(rt, index as i32 + 1)
+            let pilot = index >= PFD_FIRST;
+            let bezel = if pilot { index - PFD_FIRST } else { index };
+            bezel_press(rt, pilot, bezel as i32 + 1)
         };
         rt.eis.keys.consumed[index] = consumed;
         sync_keys(rt);
@@ -838,6 +1206,7 @@ pub fn start(rt: &mut Runtime, host: &mut dyn Host) {
             return;
         }
     }
+    e.sensors.bind(&*sim);
     if !host.graphics() {
         stop(rt, host);
         sim.log("[SR20 G6] Display graphics unavailable, retaining stock EIS.\n");

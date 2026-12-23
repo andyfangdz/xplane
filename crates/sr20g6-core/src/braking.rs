@@ -177,13 +177,17 @@ impl Recorder {
 /// about a quarter. Disc brakes hold more torque static than sliding, and
 /// the handbook rolls come from flight-test technique rather than wheel-lock
 /// braking, so the coefficient is high at a standstill and fades to the
-/// fitted rolling value above walking pace.
+/// fitted rolling value above walking pace. A second smooth transition
+/// models the observed difference in effective deceleration across rolling
+/// speeds. These are simulator fits, not measured tire coefficients.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Authority {
     /// Coefficient at a standstill.
     pub hold: f64,
-    /// Coefficient while rolling.
+    /// Rolling coefficient up to 20 m/s.
     pub rolling: f64,
+    /// Rolling coefficient from 34 m/s.
+    pub fast: f64,
     /// Ground speed where the fade starts, m/s.
     pub fade_from_mps: f64,
     /// Ground speed where the rolling value is reached, m/s.
@@ -194,7 +198,8 @@ impl Default for Authority {
     fn default() -> Self {
         Self {
             hold: 0.75,
-            rolling: 0.26,
+            rolling: 0.269,
+            fast: 0.215,
             fade_from_mps: 0.5,
             fade_to_mps: 3.0,
         }
@@ -208,6 +213,8 @@ impl Authority {
             && self.hold <= 1.5
             && self.rolling > 0.0
             && self.rolling <= self.hold
+            && self.fast > 0.0
+            && self.fast <= self.rolling
             && self.fade_from_mps >= 0.0
             && self.fade_to_mps > self.fade_from_mps
             && self.fade_to_mps <= 20.0
@@ -224,12 +231,75 @@ impl Authority {
         } else {
             speed_mps
         };
+        // No wheel switches or aircraft configuration inputs. Blend with
+        // zero slopes at the endpoints and preserve the static hold law.
+        if v >= 20.0 {
+            let t = clamp((v - 20.0) / 14.0, 0.0, 1.0);
+            return self.rolling + (self.fast - self.rolling) * t * t * (3.0 - 2.0 * t);
+        }
         let u = clamp(
             (v - self.fade_from_mps) / (self.fade_to_mps - self.fade_from_mps),
             0.0,
             1.0,
         );
         self.hold + (self.rolling - self.hold) * u * u * (3.0 - 2.0 * u)
+    }
+}
+
+/// Rolling brake torque proxy. The native coefficient multiplies wheel load,
+/// whereas available disc torque at a given pressure is roughly independent
+/// of load. Keep a bounded share of that response during symmetric braking.
+/// Neither skid, aircraft configuration nor pedal commands are modified.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MainLoad {
+    /// Combined filtered main-wheel reaction in newtons, zero when unloaded.
+    pub newtons: f64,
+}
+
+impl MainLoad {
+    /// The two 1,115.26 lbf main strut reference loads.
+    const REFERENCE_N: f64 = 2.0 * 1115.26 * 4.44822;
+
+    /// Smooth individual tire impulses before changing a shared coefficient.
+    pub fn step(&mut self, dt: f64, left_n: f64, right_n: f64) {
+        if !(dt > 0.0
+            && dt <= 1.0
+            && left_n >= 0.0
+            && right_n >= 0.0
+            && left_n + right_n > 0.0
+            && left_n + right_n <= 60_000.0)
+        {
+            self.newtons = 0.0;
+            return;
+        }
+        let sum = left_n + right_n;
+        if self.newtons == 0.0 {
+            self.newtons = sum;
+        } else {
+            self.newtons += dt / (0.16 + dt) * (sum - self.newtons);
+        }
+    }
+
+    /// Use only the pressure common to both pedals. Keep taxi, static hold
+    /// and unbraked steering on the original speed law. The bounds limit the
+    /// response to partial unloading and to very large touchdown loads.
+    pub fn factor(&self, mps: f64, left: f64, right: f64) -> f64 {
+        if !(self.newtons > 0.0
+            && self.newtons <= 60_000.0
+            && mps.is_finite()
+            && (0.0..=1.0).contains(&left)
+            && (0.0..=1.0).contains(&right))
+        {
+            return 1.0;
+        }
+        let common = if left < right { left } else { right };
+        let u = clamp((mps.abs() - 3.0) / 7.0, 0.0, 1.0);
+        // Approximate disk torque with the inverse main reaction, capped to
+        // retain native tire limits. Let the pressure build progressively
+        // on a partial squeeze. No skid, wheel speed or distance feedback.
+        let load = clamp(Self::REFERENCE_N / self.newtons - 1.0, -0.25, 0.50);
+        let share = common * u * u * (3.0 - 2.0 * u);
+        1.0 + share * (load - 1.25 * (1.0 - common))
     }
 }
 

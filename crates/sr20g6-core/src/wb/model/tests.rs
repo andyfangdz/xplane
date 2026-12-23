@@ -88,6 +88,7 @@ fn flight() {
     let mut input = Inputs {
         load: [180.0, 150.0, 30.0, 60.0, 55.0, 55.0],
         reserve_gal: 8.0,
+        taxi_lb: TAXI_LB,
         initial_gal: 56.0,
         remaining_gal: 36.0,
         gph: 10.0,
@@ -150,4 +151,43 @@ fn unavailable() {
     assert!(compute(&input).zero.lb.is_nan());
     input.load[4] = MISSING;
     assert!(compute(&input).ramp.lb.is_nan());
+}
+
+#[test]
+fn taxi_changes_only_the_takeoff_point_and_mac_tracks_current_cg() {
+    let mut i = Inputs {
+        initial_gal: 26.0,
+        remaining_gal: 25.7,
+        taxi_lb: 0.0,
+        load: [185.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        reserve_gal: 10.5,
+        airborne: true,
+        gph: 10.0,
+        hours: 1.0,
+    };
+    let start = compute(&i);
+    assert!(near(start.takeoff.lb, 2525.0));
+    assert!(near(start.ramp.lb, start.takeoff.lb));
+    assert!(near(start.current.lb, 2523.2));
+    assert!(near(start.landing_fuel_lb, 94.2));
+    assert!(near(start.excess_lb, 31.2));
+    for taxi in [1.0, 9.0, 12.0, 155.0, 156.0, 336.0] {
+        i.taxi_lb = taxi;
+        let plan = compute(&i);
+        assert!(near(plan.takeoff.lb, 2525.0 - taxi.min(156.0)));
+        assert!(near(plan.current.fs, start.current.fs));
+        assert!(near(plan.landing.lb, start.landing.lb));
+        assert!(near(plan.ramp.lb, start.ramp.lb));
+        assert!(near(plan.excess_lb, start.excess_lb));
+    }
+    for bad in [f64::NAN, f64::INFINITY, -1.0] {
+        i.taxi_lb = bad;
+        let plan = compute(&i);
+        assert!(plan.takeoff.lb.is_nan());
+        assert!(near(plan.current.lb, start.current.lb));
+    }
+    assert!(near(percent_mac(133.1), 0.0));
+    assert!(near(percent_mac(180.8), 100.0));
+    assert!(near(percent_mac(145.025), 25.0));
+    assert!(percent_mac(f64::NAN).is_nan());
 }

@@ -7,9 +7,25 @@
 
 use crate::{installation::advance_ratio, num::clamp};
 
-/// The ratio with the engine dead, fitted to the handbook's windmilling glide
-/// of about 9 to 1 (POH Figure 3-1).
-pub const DEAD: f64 = 0.38;
+/// Effective unpowered loss in the simulator, fitted to POH Figure 3-1.
+/// The original 0.38 was fitted with the donor's 2,000 RPM demand.
+/// The native lever now requests 2,500 RPM at idle. The propeller reaches
+/// its fine stop at both handbook points.
+pub const DEAD: f64 = 0.28;
+
+/// A constant ratio of 0.28 gave about 62 to 77 Nm of resisting
+/// torque from 1,810 to 2,223 RPM near the test altitude. In that
+/// range X-Plane's torque scales nearly as loss ratio times RPM.
+/// Approximate a constant pumping torque up to the point where the
+/// native friction term dominates. The scale 0.30 at 2,000 RPM is
+/// a fit to simulated power absorption, not a measured engine curve.
+/// Bound the low-speed extrapolation at the original coefficient.
+pub fn windmilling(rpm: f64) -> f64 {
+    if !rpm.is_finite() || rpm <= 0.0 {
+        return 1.0;
+    }
+    clamp(0.30 * 2000.0 / rpm, DEAD, 0.38)
+}
 
 /// The ratio of a seized engine. The simulator's own seizure only cuts the
 /// power; with the engine failed, three already stopped the propeller at 70
@@ -46,6 +62,26 @@ pub fn firing(lever: f64, airspeed_mps: f64, rpm: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windmill_resistance_is_bounded_through_the_governor_range() {
+        for bad in [f64::NAN, f64::INFINITY, -100., 0.] {
+            assert_eq!(windmilling(bad), 1.0);
+        }
+        assert_eq!(windmilling(1200.), 0.38);
+        assert_eq!(windmilling(1875.), 0.32);
+        assert_eq!(windmilling(2000.), 0.30);
+        assert_eq!(windmilling(2200.), DEAD);
+        let mut prev = windmilling(500.);
+        for n in 501..=2900 {
+            let rpm = f64::from(n);
+            let now = windmilling(rpm);
+            assert!((DEAD..=0.38).contains(&now));
+            assert!(now <= prev && prev - now < 0.00025);
+            assert!(rpm * now >= (rpm - 1.) * prev - 1e-9);
+            prev = now;
+        }
+    }
 
     #[test]
     fn a_closed_throttle_descent_uses_the_smaller_engines_loss() {

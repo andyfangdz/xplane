@@ -1,8 +1,14 @@
 //! Engine indication system: page selection, startup prompt, colours and the
 //! lean assist peak estimator.
 
+pub mod arrival;
+pub mod climb;
 pub mod data;
+pub mod exhaust;
+pub mod ground;
+pub mod indication;
 pub mod limits;
+pub mod sensors;
 
 use crate::book::Cruise;
 use crate::num::clamp;
@@ -35,7 +41,10 @@ pub fn layout(mode: i32, overlay: i32, title: &str, backup: bool, pilot: bool) -
     // Negative overlays are those startup pages. The pilot display's windows
     // (alerts, timer, nearest, flight plan and so on) open in its lower right
     // corner, clear of everything drawn there for the pilot.
-    if overlay < 0 || (overlay != 0 && !pilot) {
+    // In reversion an MFD explicitly titled PFD also uses those lower
+    // windows. A mixed page during startup or reversion remains stock.
+    let backup_pfd = backup && title == "PFD - PFD";
+    if overlay < 0 || (overlay != 0 && !pilot && !backup_pfd) {
         return View::Stock;
     }
     if backup {
@@ -279,6 +288,17 @@ pub struct Assist {
     pub peak_at: [f64; 4],
     /// Seconds each cylinder has stayed below its peak by the dip.
     pub below_s: [f64; 4],
+    /// Ignore a return toward rich after a completed sweep.
+    leanest_mix: f64,
+    /// A sustained, hotter reading can disprove an early confirmation.
+    warming: [HigherPeak; 4],
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct HigherPeak {
+    seconds: f64,
+    high: f64,
+    at: f64,
 }
 
 /// Fall below a cylinder's highest temperature that can mark a peak, F.
@@ -300,6 +320,8 @@ impl Default for Assist {
             clock: 0.0,
             peak_at: [0.0; 4],
             below_s: [0.0; 4],
+            leanest_mix: 1.0,
+            warming: [HigherPeak::default(); 4],
         }
     }
 }
@@ -310,6 +332,7 @@ impl Assist {
         *self = Self::default();
         self.on = true;
         self.initial_mix = mix_ratio;
+        self.leanest_mix = mix_ratio;
         self.initial_flow = flow;
         self.high = *temperatures;
     }
@@ -327,9 +350,46 @@ impl Assist {
             return;
         }
         self.clock += dt;
-        let mut confirmed = [false; 4];
+        let before = self.found;
+        self.leanest_mix = self.leanest_mix.min(mix_ratio);
         for i in 0..4 {
             if self.found[i] {
+                // A brief local maximum can qualify while flow is falling,
+                // before this cylinder has reached its real high. Apply the
+                // same temperature band and dwell in both directions. Keep
+                // the hottest sample's original time, not the end of the dwell.
+                let candidate = &mut self.warming[i];
+                let excess = temperatures[i] - self.high[i];
+                if !leaning
+                    || mix_ratio - self.leanest_mix >= 0.005
+                    || !excess.is_finite()
+                    || excess <= 0.
+                {
+                    *candidate = HigherPeak::default();
+                    continue;
+                }
+                // A noisy plateau can straddle the edge of the 5 F band.
+                // Count only the warm side of the band and discard the
+                // candidate entirely on a return to the original peak.
+                if excess < PEAK_DIP_F {
+                    continue;
+                }
+                if temperatures[i] > candidate.high {
+                    candidate.high = temperatures[i];
+                    candidate.at = self.clock;
+                }
+                candidate.seconds += dt;
+                if candidate.seconds < PEAK_SETTLE_S - 1e-9 {
+                    continue;
+                }
+                self.high[i] = candidate.high;
+                self.peak_at[i] = candidate.at;
+                *candidate = HigherPeak::default();
+                self.found[i] = false;
+                self.count -= 1;
+                self.below_s[i] = 0.;
+                // This sample belongs to the hotter interval. Require a
+                // fresh, uninterrupted fall before marking the new peak.
                 continue;
             }
             if temperatures[i] > self.high[i] {
@@ -343,7 +403,7 @@ impl Assist {
             }
             if self.below_s[i] >= PEAK_SETTLE_S - 1e-9 {
                 self.found[i] = true;
-                confirmed[i] = true;
+                self.count += 1;
             }
         }
         // Two peaks at the same moment cannot be ordered: no label then.
@@ -368,13 +428,16 @@ impl Assist {
             }
             if tied { -1 } else { best }
         };
-        let detected = confirmed.iter().filter(|&&c| c).count() as i32;
-        if detected > 0 && self.count == 0 {
-            self.first = earliest(&confirmed, false);
-        }
-        self.count += detected;
-        if detected > 0 && self.count == 4 {
-            self.last = earliest(&self.found, true);
+        if self.found != before {
+            // A slower fall can confirm a genuinely earlier high later.
+            // Reconsider all confirmed times, including ties and the
+            // initial sample, whenever another cylinder qualifies.
+            self.first = earliest(&self.found, false);
+            self.last = if self.count == 4 {
+                earliest(&self.found, true)
+            } else {
+                -1
+            };
         }
     }
 }

@@ -98,6 +98,12 @@ pub trait Sim {
     /// The navigation database reference of the active GPS destination.
     fn gps_destination(&self) -> i32;
 
+    /// Request a spoken message through simulator preferences. A true
+    /// return means submitted. Playback cannot be confirmed by the SDK.
+    fn say(&self, _message: &str) -> bool {
+        false
+    }
+
     /// Start one crew alerting tone: mono 16-bit PCM at `hz`, played once on
     /// the cockpit audio bus. Returns false when nothing could be played.
     fn play_chime(&self, pcm: &std::sync::Arc<[u8]>, hz: i32) -> bool {
@@ -221,6 +227,8 @@ pub mod fake {
         pub windows: [Cell<bool>; 3],
         /// The navigator's flight plans, or None when they cannot be read.
         pub fms: RefCell<Option<FakeFms>>,
+        /// Speech requests, before any computer audio preferences.
+        pub spoken: RefCell<Vec<String>>,
         /// Crew alerting tones played: sample count and rate of each.
         pub chimes: RefCell<Vec<(usize, i32)>>,
     }
@@ -410,6 +418,10 @@ pub mod fake {
         }
         fn gps_destination(&self) -> i32 {
             self.fms.borrow().as_ref().map_or(-1, |fms| fms.gps)
+        }
+        fn say(&self, message: &str) -> bool {
+            self.spoken.borrow_mut().push(message.to_owned());
+            true
         }
         fn play_chime(&self, pcm: &std::sync::Arc<[u8]>, hz: i32) -> bool {
             self.chimes.borrow_mut().push((pcm.len() / 2, hz));

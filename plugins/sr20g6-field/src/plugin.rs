@@ -9,9 +9,11 @@ use crate::{
     commands::{self, Action, Commands},
     eis::{self, KeyPhase, pages::Graphics},
     engine::{self, Message, models},
+    instruments::{approach, departure, disconnect, level, vertical},
     panel,
     runtime::Runtime,
     sim::{FmsEntry, Handle, Sim, Window},
+    standby::{knob, screen},
     study,
 };
 use sr20g6_ui::surface::WindowSurface;
@@ -23,9 +25,9 @@ use std::{
 };
 use xplane_g1000::Display;
 use xplane_plugin::{
-    AvionicsDraw, CallbackWindow, Command, FlightLoop, OwnedDataRef, PhaseFlightLoop, PluginMenu,
-    PluginStateSlot, WindowHandler, WindowParams, c_string, enable_feature, fms_fix,
-    fms_plan_api_available, plugin_directory,
+    AvionicsDraw, AvionicsParams, CallbackWindow, Command, CustomAvionics, FlightLoop,
+    OwnedDataRef, PhaseFlightLoop, PluginMenu, PluginStateSlot, WindowHandler, WindowParams,
+    c_string, enable_feature, fms_fix, fms_plan_api_available, plugin_directory,
     xplm::{self, LiveWindow},
 };
 use xplane_sdk_sys as sdk;
@@ -189,7 +191,19 @@ impl Sim for XPlane {
     fn gps_destination(&self) -> i32 {
         xplm::gps_destination()
     }
+    fn say(&self, message: &str) -> bool {
+        if std::env::args_os().any(|arg| arg == "--no_sound") {
+            return false;
+        }
+        xplm::speak_string(&c_string(message));
+        true
+    }
     fn play_chime(&self, pcm: &Arc<[u8]>, hz: i32) -> bool {
+        // A silent simulator has no FMOD bus. Avoid requesting a channel
+        // during automated validation and leave the visual alert intact.
+        if std::env::args_os().any(|arg| arg == "--no_sound") {
+            return false;
+        }
         // Cockpit bus, mono 16-bit, once. A failed play still completes.
         xplm::play_pcm_on_bus(
             Arc::clone(pcm),
@@ -271,6 +285,9 @@ struct Plugin {
     /// What each plugin command does, by the identifier it was created with.
     actions: Vec<Action>,
     display: DisplayHost,
+    /// Register independently of the primary displays. Drop the callback
+    /// before the page and its textures.
+    standby: Option<(CustomAvionics, screen::Panel)>,
     /// The egui surfaces of the floating windows, in [`Window`] order.
     surfaces: [WindowSurface; 3],
     /// The after-physics and before-physics frame loops, while enabled.
@@ -278,14 +295,9 @@ struct Plugin {
     /// Test-only pointer input for the windows.
     probe: Probe,
     _commands: Vec<Command>,
-    /// The pilot display's ALERTS softkey, while the alerting window owns it.
-    _cas_key: Option<Command>,
-    /// The simulator also acts on the press of that key now in progress.
-    cas_passed: bool,
-    /// The pilot display's FMS knob, while the Alerts window is open there.
-    _cas_knob: Vec<Command>,
     /// The simulator's own engine start commands, listened to only.
     _automatic: Vec<Command>,
+    _afcs_observers: Vec<Command>,
     _menu: PluginMenu,
 }
 
@@ -366,7 +378,35 @@ impl Plugin {
             pushed.push(value);
         }
 
+        // Never latch the automatic disconnect warning if the pilot
+        // cannot acknowledge it. Disconnect and trim always pass through.
+        let mut observers = Vec::new();
+        let mut can_ack = true;
+        let mut watched = true;
+        for (i, (name, control)) in disconnect::SWITCHES.iter().enumerate() {
+            if let Ok(cmd) = Command::intercept(name, Some(afcs_control), true, i) {
+                observers.push(cmd);
+            } else {
+                watched = false;
+                if *control == sr20g6_core::afcs::Control::Acknowledge {
+                    can_ack = false;
+                }
+            }
+        }
+        rt.instruments.disconnect.acknowledgements_bound = can_ack;
+        let extra = approach::KEYS.iter().map(|(name, _)| name);
+        for (i, name) in vertical::KEYS.iter().chain(extra).enumerate() {
+            let index = disconnect::SWITCHES.len() + i;
+            if let Ok(cmd) = Command::intercept(name, Some(afcs_control), true, index) {
+                observers.push(cmd);
+            } else {
+                watched = false;
+            }
+        }
+        rt.instruments.approach.watched = watched;
+        rt.instruments.departure.watched = watched;
         Ok(Self {
+            _afcs_observers: observers,
             rt,
             host,
             board,
@@ -374,17 +414,11 @@ impl Plugin {
             pushed,
             actions,
             display: DisplayHost::default(),
+            standby: None,
             surfaces: Default::default(),
             loops: None,
             probe: Probe::create()?,
             _commands: created,
-            _cas_key: Command::intercept(cas::SOFTKEY, Some(cas_key), true, 0).ok(),
-            cas_passed: true,
-            _cas_knob: cas::KNOB
-                .iter()
-                .enumerate()
-                .filter_map(|(i, (name, _))| Command::intercept(name, Some(cas_knob), true, i).ok())
-                .collect(),
             _automatic: models::AUTOMATIC
                 .iter()
                 .filter_map(|name| Command::intercept(name, Some(automatic_start), true, 0).ok())
@@ -671,47 +705,73 @@ extern "C" fn command_pressed(
                 commands::dispatch(&mut plugin.rt, action);
             }
         });
+    } else if phase == sdk::xplm_CommandEnd as sdk::XPLMCommandPhase {
+        let identifier = Command::identifier_from_refcon(refcon);
+        enter(|plugin| {
+            if matches!(
+                plugin.actions.get(identifier),
+                Some(Action::Standby(knob::PUSH))
+            ) {
+                plugin.rt.standby.knob.release();
+            }
+        });
     }
     0
 }
 
-/// The pilot display's ALERTS softkey: acknowledges or opens the Alerts
-/// window while the plugin draws the alerting window there; otherwise the
-/// simulator's own softkey.
-extern "C" fn cas_key(
-    _: sdk::XPLMCommandRef,
-    phase: sdk::XPLMCommandPhase,
-    _: *mut c_void,
-) -> c_int {
-    enter(|plugin| {
-        if !plugin.rt.cas.on_pfd {
-            return 1;
-        }
-        if phase == sdk::xplm_CommandBegin as sdk::XPLMCommandPhase {
-            plugin.cas_passed = cas::key(&mut plugin.rt);
-        }
-        // The simulator gets all of a press or none of it.
-        c_int::from(plugin.cas_passed)
-    })
-    .unwrap_or(1)
-}
-
-/// The pilot display's FMS knob: scrolls the Alerts window while it is open,
-/// otherwise the simulator's own knob.
-extern "C" fn cas_knob(
+/// The preflight check can withhold a new on-ground engagement.
+/// Confirmed LVL can keep the active VS channel on a pilot VS press.
+/// A confirmed ground TO can arm NAV or FLC for the climb.
+extern "C" fn afcs_control(
     _: sdk::XPLMCommandRef,
     phase: sdk::XPLMCommandPhase,
     refcon: *mut c_void,
 ) -> c_int {
     let index = Command::identifier_from_refcon(refcon);
-    enter(|plugin| {
-        if phase == sdk::xplm_CommandBegin as sdk::XPLMCommandPhase {
-            c_int::from(!cas::turn(&mut plugin.rt, index))
-        } else {
-            c_int::from(!(plugin.rt.cas.on_pfd && plugin.rt.cas.cas.window))
+    let begin = phase == sdk::xplm_CommandBegin as sdk::XPLMCommandPhase;
+    let end = phase == sdk::xplm_CommandEnd as sdk::XPLMCommandPhase;
+    if let Some(key) = index.checked_sub(disconnect::SWITCHES.len()) {
+        let consumed = enter(|plugin| {
+            let rt = &mut plugin.rt;
+            if let Some(offset) = key.checked_sub(vertical::KEYS.len()) {
+                if let Some(&(name, axis)) = approach::KEYS.get(offset) {
+                    if !end {
+                        rt.instruments.approach.input(axis);
+                    }
+                    return departure::control(rt, name, axis, begin, end)
+                        || level::select_vs(rt, name, begin, end);
+                }
+            } else {
+                if !end {
+                    rt.instruments.approach.input(approach::Axis::Pitch);
+                }
+                if departure::select(rt, key, begin, end) {
+                    return true;
+                }
+                if !end {
+                    vertical::observe(rt, key, begin);
+                }
+            }
+            false
+        })
+        .unwrap_or(false);
+        return i32::from(!consumed);
+    }
+    let consumed = enter(|plugin| {
+        if !end {
+            plugin.rt.instruments.approach.input(approach::Axis::Both);
         }
+        if begin
+            && let Some(&(name, control)) = disconnect::SWITCHES.get(index)
+            && (control == sr20g6_core::afcs::Control::Manual
+                || name == "sim/autopilot/ap_disc_trim_interrupt")
+        {
+            plugin.rt.instruments.departure.cancel();
+        }
+        disconnect::consume(&mut plugin.rt, index, begin, end)
     })
-    .unwrap_or(1)
+    .unwrap_or(false);
+    i32::from(!consumed)
 }
 
 /// The simulator is starting the engine for the pilot. Always passed on.
@@ -778,9 +838,43 @@ pub(crate) fn start() -> bool {
     }
 }
 
+fn standby_screen() -> Option<(CustomAvionics, screen::Panel)> {
+    let panel = screen::Panel::load()?;
+    let device = CustomAvionics::create_panel(
+        AvionicsParams {
+            id: c"SR20_MD302",
+            name: c"SR20 G6 standby",
+            size: screen::SIZE.map(i32::from),
+            on_demand: false,
+        },
+        "SR20 G6 standby display",
+        || {
+            enter(|plugin| {
+                if let Some((_, panel)) = &mut plugin.standby {
+                    panel.draw(&mut plugin.rt);
+                }
+            });
+        },
+        |_, ambient, _| {
+            // The internal battery is independent of all native bus indices.
+            // Use the SDK's photocell recommendation plus the manual bias.
+            STATE
+                .with(|slot| slot.with_mut(|p| (ambient + p.rt.standby.knob.bias).clamp(0.025, 1.)))
+                .unwrap_or(ambient)
+        },
+    )?;
+    Some((device, panel))
+}
+
+fn release_standby(plugin: &mut Plugin) {
+    plugin.rt.standby.glass.device = false;
+    plugin.standby = None;
+}
+
 pub(crate) fn stop() {
     enter(|plugin| {
         plugin.loops = None;
+        release_standby(plugin);
         engine::stop(&mut plugin.rt, &mut plugin.display);
     });
     STATE.with(|slot| slot.replace(None));
@@ -797,6 +891,16 @@ pub(crate) fn enable() -> bool {
         };
         plugin.loops = Some((after, before));
         eis::start(&mut plugin.rt, &mut plugin.display);
+        if plugin.rt.standby.glass.available && plugin.standby.is_none() {
+            plugin.standby = standby_screen();
+        }
+        plugin.rt.standby.glass.device = plugin.standby.is_some();
+        if !plugin.rt.standby.glass.device {
+            plugin
+                .rt
+                .sim
+                .log("[SR20 G6] Standby screen unavailable. Using native panel.\n");
+        }
         true
     })
     .unwrap_or(false)
@@ -805,6 +909,7 @@ pub(crate) fn enable() -> bool {
 pub(crate) fn disable() {
     enter(|plugin| {
         plugin.loops = None;
+        release_standby(plugin);
         engine::disable(&mut plugin.rt, &mut plugin.display);
     });
 }

@@ -130,6 +130,41 @@ fn plug_behavior() {
 }
 
 #[test]
+fn deposits_cross_both_thresholds_and_clear_without_erasing_wear() {
+    for hz in [12, 30, 60, 120] {
+        let mut c = Condition::default();
+        let mut taxi = sample(980., 8., 1., 60., 80., true);
+        let mut e = run(&mut c, &taxi, 400, hz);
+        assert!((0.28..0.29).contains(&c.fouling));
+        assert_eq!(e.deposit_loss, 0.);
+        taxi.single_mag = true;
+        e = step(&mut c, &taxi, 0.);
+        assert!(e.deposit_loss > 0. && e.power_loss == e.deposit_loss);
+        taxi.single_mag = false;
+        e = run(&mut c, &taxi, 240, hz);
+        assert!(e.deposit_loss > 0. && e.roughness > 0.);
+        near(c.fouling, 1. - (-640.0f64 / 1200.).exp());
+        // A stop, reload and a lean idle retain deposits. A warm
+        // higher-power hold removes them. Permanent wear remains.
+        c.wear = 0.25;
+        let parked = Condition::parse(&c.record()).unwrap();
+        taxi.running = false;
+        run(&mut c, &taxi, 40, hz);
+        same(&c, &parked);
+        taxi.running = true;
+        taxi.mixture = 0.75;
+        run(&mut c, &taxi, 40, hz);
+        near(c.fouling, parked.fouling);
+        let mut warm = sample(1800., 20., 0.75, 85., 140., true);
+        e = run(&mut c, &warm, 100, hz);
+        near(c.fouling, parked.fouling * (-100.0f64 / 90.).exp());
+        assert!(e.deposit_loss == 0. && e.power_loss > 0. && c.wear == 0.25);
+        warm.single_mag = true;
+        assert_eq!(step(&mut c, &warm, 0.).deposit_loss, 0.);
+    }
+}
+
+#[test]
 fn operating_limits() {
     let mut c = Condition::default();
     let mut sample = CRUISE;

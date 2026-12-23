@@ -12,6 +12,8 @@
 //! Nothing here reads airspeed, climb rate, weight or position. The aircraft
 //! still has to fly to its performance with the thrust this power produces.
 
+pub mod ground;
+
 use crate::book_data::{ECONOMY_FUEL, POWER_PLANE, RICH_STRENGTH};
 use crate::num::{clamp, max, min};
 
@@ -232,8 +234,8 @@ pub fn mixture(lever: f64, pa_ft: f64, oat_c: f64, t: &Tune) -> Mixture {
     }
 }
 
-/// 1 inside the range the handbook covers, 0 where the native engine is left
-/// alone: stopped, starting, idling, taxiing and off the governor.
+/// Shaft power correction. Off the governor, keep native power and
+/// estimate fuel independently of brake horsepower.
 pub fn envelope(running: bool, rpm: f64, map_inhg: f64) -> f64 {
     if !running {
         return 0.0;
@@ -251,8 +253,40 @@ pub struct Deck {
     pub shaft_w: f64,
     /// Target fuel flow.
     pub gph: f64,
+    /// Approximate part-load metering, distinct from the POH flow.
+    pub part_gph: f64,
+    /// Additional fuel feedback weight. No effect on power.
+    pub part_weight: f64,
     /// Mixture state behind the targets.
     pub mix: Mixture,
+}
+
+impl Deck {
+    /// Consumption target and amount of feedback. Use only the original
+    /// schedule during a fault. No torque correction.
+    pub fn metering(&self, healthy: bool) -> (f64, f64) {
+        if !healthy || self.part_weight <= 0. {
+            return (self.gph, self.weight);
+        }
+        (self.part_gph, self.part_weight + self.weight)
+    }
+}
+
+/// First-order fresh air charge per cycle. At low brake power a large
+/// share of combustion covers engine and accessory losses. Scaling fuel
+/// solely by shaft output missed the measured 1,500–1,700 RPM region.
+/// Use an ideal residual at ambient pressure in the clearance volume,
+/// with induction temperature shared by both terms. Ratio 8.9 per the
+/// IO-390-C IOM. Normalize at the airframe's rated MP and RPM on ISA.
+fn part_flow(map_inhg: f64, rpm: f64, pa_ft: f64, oat_c: f64) -> f64 {
+    const WOT: f64 = 28.92;
+    const RATED: f64 = 2700.;
+    const RESIDUAL: f64 = 29.92 / 8.9;
+    let fresh = max(0., map_inhg - RESIDUAL * pressure_ratio(pa_ft));
+    economy_gph(WOT, RATED, 0., 15.)
+        * (rpm / RATED)
+        * (fresh / (WOT - RESIDUAL))
+        * (288.15 / kelvin(oat_c))
 }
 
 /// Shaft power and fuel flow the handbook implies for the engine's state.
@@ -269,6 +303,39 @@ pub fn deck(
         return Deck::default();
     }
     let mix = mixture(lever, pa_ft, oat_c, t);
+    // Preserve cutoff, cranking, closed-throttle idle, deep leaning and
+    // windmilling. The two speed weights sum to at most one everywhere.
+    let ramp = |v: f64, lo: f64, hi: f64| clamp((v - lo) / (hi - lo), 0., 1.);
+    let mixture_duty = ramp(lever, 0.62, 0.76);
+    let part_weight = if running {
+        ramp(rpm, 1000., 1150.)
+            * (1. - ramp(rpm, 2250., 2400.))
+            * ramp(map_inhg, 7.2, 10.)
+            * mixture_duty
+    } else {
+        0.
+    };
+    let governed = economy_gph(map_inhg, rpm, pa_ft, oat_c) * mix.strength * t.fuel_gain;
+    let part_gph = if part_weight > 0. {
+        // Interpolate between fixed RPM anchors, independently of
+        // feedback authority. Crossfading instantaneous rates over
+        // 150 RPM caused a dip with increasing RPM at constant MP.
+        // Join at the start of the original transition for a very
+        // lean lever and at its end for full low-speed authority.
+        const START: f64 = 1800.;
+        let join = 2250. + 150. * mixture_duty;
+        if rpm >= join {
+            governed
+        } else {
+            let high = economy_gph(map_inhg, join, pa_ft, oat_c);
+            // At very low MP the estimate can exceed the upper
+            // anchor. Cap it there rather than reverse the slope.
+            let low = min(high, part_flow(map_inhg, min(rpm, START), pa_ft, oat_c));
+            (low + (high - low) * ramp(rpm, START, join)) * mix.strength * t.fuel_gain
+        }
+    } else {
+        0.
+    };
     Deck {
         weight: envelope(running, rpm, map_inhg),
         shaft_w: book_pct(map_inhg, rpm, pa_ft, oat_c) / 100.0
@@ -276,7 +343,9 @@ pub fn deck(
             * WATT_PER_HP
             * mix.power
             * t.power_gain,
-        gph: economy_gph(map_inhg, rpm, pa_ft, oat_c) * mix.strength * t.fuel_gain,
+        gph: governed,
+        part_gph,
+        part_weight,
         mix,
     }
 }

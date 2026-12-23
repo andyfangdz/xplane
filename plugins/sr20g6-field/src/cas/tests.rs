@@ -100,6 +100,11 @@ fn powered(rt: &mut Runtime, sim: &crate::sim::fake::FakeSim) {
         Breaker::Fan1,
         Breaker::Fan2,
         Breaker::Stall,
+        Breaker::Gia1,
+        Breaker::Gia2,
+        Breaker::Com1,
+        Breaker::Com2,
+        Breaker::Xpndr,
     ] {
         rt.electrics.model.fed[b.index()] = true;
     }
@@ -161,36 +166,36 @@ const OVERLAY: &str = "sim/cockpit/g1000/g1000_n1_overlay";
 fn softkey_opens_and_closes_both_alerts_windows_together() {
     let (mut rt, sim) = two_seen();
     // Opening ours lets the simulator open its own window underneath.
-    assert!(key(&mut rt) && rt.cas.cas.window);
+    assert!(key(&mut rt) && rt.cas.cas.any_window());
     hold(&mut rt);
     assert!(
-        rt.cas.cas.window,
+        rt.cas.cas.any_window(),
         "the simulator may take a frame to open its own"
     );
     sim.set_int(OVERLAY, 0, 1);
     hold(&mut rt);
     // The second press closes both.
-    assert!(key(&mut rt) && !rt.cas.cas.window);
+    assert!(key(&mut rt) && !rt.cas.cas.any_window());
     sim.set_int(OVERLAY, 0, 0);
     hold(&mut rt);
     // With nothing listed the key is the simulator's alone.
     rt.cas.cas.update(1.0, &Sample::default());
-    assert!(key(&mut rt) && !rt.cas.cas.window);
+    assert!(key(&mut rt) && !rt.cas.cas.any_window());
     sim.set_int(OVERLAY, 0, 1);
     hold(&mut rt);
     // A new message: one press acknowledges it and opens ours over the
     // simulator's window, which is open already.
     rt.cas.cas.toggle_practice(Id::Spin);
     rt.cas.cas.update(0.1, &Sample::default());
-    assert!(!key(&mut rt) && rt.cas.cas.window);
+    assert!(!key(&mut rt) && rt.cas.cas.any_window());
     assert_eq!(rt.cas.cas.unacked(), 0);
     hold(&mut rt);
     // Another one while it is open is only acknowledged.
     rt.cas.cas.toggle_practice(Id::ParkBrake);
     rt.cas.cas.update(0.1, &Sample::default());
-    assert!(!key(&mut rt) && rt.cas.cas.window);
+    assert!(!key(&mut rt) && rt.cas.cas.any_window());
     assert_eq!(rt.cas.cas.unacked(), 0);
-    assert!(key(&mut rt) && !rt.cas.cas.window);
+    assert!(key(&mut rt) && !rt.cas.cas.any_window());
 }
 
 #[test]
@@ -198,12 +203,15 @@ fn a_press_takes_over_from_another_window_of_the_simulators() {
     let (mut rt, sim) = two_seen();
     sim.set_int(OVERLAY, 0, 3);
     hold(&mut rt);
-    assert!(key(&mut rt) && rt.cas.cas.window);
+    assert!(key(&mut rt) && rt.cas.cas.any_window());
     hold(&mut rt);
-    assert!(rt.cas.cas.window, "until the simulator has changed its own");
+    assert!(
+        rt.cas.cas.any_window(),
+        "until the simulator has changed its own"
+    );
     sim.set_int(OVERLAY, 0, 1);
     hold(&mut rt);
-    assert!(rt.cas.cas.window && rt.cas.under);
+    assert!(rt.cas.cas.any_window() && rt.cas.under);
 }
 
 #[test]
@@ -213,10 +221,10 @@ fn another_window_of_the_simulators_takes_the_place_of_ours() {
         assert!(key(&mut rt));
         sim.set_int(OVERLAY, 0, 1);
         hold(&mut rt);
-        assert!(rt.cas.cas.window);
+        assert!(rt.cas.cas.any_window());
         sim.set_int(OVERLAY, 0, other);
         hold(&mut rt);
-        assert!(!rt.cas.cas.window && !rt.cas.under);
+        assert!(!rt.cas.cas.any_window() && !rt.cas.under);
     }
 }
 
@@ -224,30 +232,60 @@ fn another_window_of_the_simulators_takes_the_place_of_ours() {
 fn acknowledge_command_works_like_the_softkey() {
     let (mut rt, sim) = two_seen();
     press(&mut rt);
-    assert!(rt.cas.cas.window);
+    assert!(rt.cas.cas.any_window());
     let sent = sim.pressed.borrow().clone();
     assert_eq!(sent, [SOFTKEY]);
     sim.set_int(OVERLAY, 0, 1);
     press(&mut rt);
-    assert!(!rt.cas.cas.window);
+    assert!(!rt.cas.cas.any_window());
     assert_eq!(sim.pressed.borrow().len(), 2);
     // On the multifunction display alone the simulator has no such window.
     rt.cas.on_pfd = false;
     press(&mut rt);
-    assert!(rt.cas.cas.window);
+    assert!(rt.cas.cas.any_window());
     assert_eq!(sim.pressed.borrow().len(), 2);
 }
 
 #[test]
 fn fms_knob_scrolls_only_the_open_window() {
     let (mut rt, _sim) = two_seen();
-    assert!(!turn(&mut rt, 0));
+    assert!(!turn(&mut rt, true, 0));
     assert!(key(&mut rt));
-    assert!(turn(&mut rt, 0));
+    assert!(turn(&mut rt, true, 0));
     assert_eq!(rt.cas.cas.cursor(), 1);
-    assert!(turn(&mut rt, 3));
+    assert!(turn(&mut rt, true, 3));
     assert_eq!(rt.cas.cas.cursor(), 0);
     rt.cas.on_pfd = false;
-    assert!(!turn(&mut rt, 2));
+    assert!(!turn(&mut rt, true, 2));
     assert_eq!(rt.cas.cas.cursor(), 0);
+}
+
+#[test]
+fn radio_breakers_and_receiver_failures_have_separate_message_bits() {
+    let (mut rt, sim, board) = started();
+    powered(&mut rt, &sim);
+    rt.eis.gps1.bind(&*sim);
+    let read = |rt: &Runtime, key: &str| board.read(rt, key).unwrap();
+    step(&mut rt, 1.0);
+    assert_eq!(read(&rt, "cas_message_active"), 0.0);
+    rt.electrics.model.fed[Breaker::Xpndr.index()] = false;
+    step(&mut rt, 0.1);
+    assert_eq!(read(&rt, "cas_message_pending"), 64.0);
+    assert_eq!(read(&rt, "cas_softkey"), 4.0);
+    sim.set_int("sim/operation/failures/rel_gps", 0, 6);
+    step(&mut rt, 0.1);
+    // Native primary loss removes position on both displays.
+    assert_eq!(read(&rt, "cas_message_active"), 73.0);
+    assert_eq!(read(&rt, "cas_line_0"), 0.0);
+    assert_eq!(read(&rt, "cas_chimes"), 0.0);
+    rt.cas.cas.press_on(false);
+    assert_eq!(read(&rt, "cas_window_mfd"), 1.0);
+    assert_eq!(read(&rt, "cas_window_pfd"), 0.0);
+    assert_eq!(read(&rt, "cas_message_pending"), 0.0);
+    rt.electrics.model.fed[Breaker::MfdA.index()] = false;
+    step(&mut rt, 0.1);
+    assert_eq!(read(&rt, "cas_window"), 0.0);
+    sim.set_int("sim/cockpit2/switches/avionics_power_on", 0, 0);
+    step(&mut rt, 0.1);
+    assert_eq!(read(&rt, "cas_message_active"), 0.0);
 }

@@ -20,6 +20,23 @@ fn the_second_notch_adds_lift_and_nose_down_moment() {
     assert!(f.valid());
     assert!(f.lift.full > f.lift.half);
     assert!(f.moment.full < f.moment.half);
+    // Preserve the tested half-detent correction through the first notch.
+    assert_eq!(f.moment.at(0.25), -0.25);
+    assert_eq!(f.moment.at(0.5), -0.25);
+    assert!((f.moment.at(0.75) + 0.325).abs() < 1e-12);
+    assert_eq!(f.moment.at(1.0), -0.40);
+}
+
+#[test]
+fn drag_scale_tracks_the_two_detents() {
+    let mut f = Flaps::default();
+    assert_eq!(f.drag.at(0.5), 0.044);
+    assert!((f.drag.at(0.75) - 0.053).abs() < 1e-12);
+    assert_eq!(f.drag.at(1.0), 0.062);
+    for bad in [-0.001, 0.5, f64::NAN, f64::INFINITY] {
+        f.drag.half = bad;
+        assert!(!f.valid());
+    }
 }
 
 #[test]

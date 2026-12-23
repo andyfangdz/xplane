@@ -104,12 +104,12 @@ fn assert_inside(scene: &Scene) {
                 x,
                 y,
                 size,
-                pitch,
+                spacing,
                 text,
             } => {
                 assert!(!text.is_empty() && text.len() < 80);
                 point([*x, *y - f32::from(size.baseline())]);
-                point([x + pitch * text.chars().count() as f32, *y]);
+                point([x + spacing.span(text) + f32::from(size.cell()[0]), *y]);
             }
             Shape::Column { x, positions, .. } => {
                 point([*x, positions[0]]);
@@ -207,10 +207,13 @@ fn fuel_entry_editor_and_page() {
     assert!(!m.key(16) && m.proposed == 27.0);
     assert!(!m.key(14) && m.proposed == 26.0);
     assert!(!m.key(11) && m.stage == 2);
-    let calc = compute(&m.inputs(40.0, 32.0, 12.0, 1.0, true));
-    assert!(calc.current.lb == 2760.0 && calc.takeoff.lb == 2751.0 && calc.landing.lb == 2688.0);
+    let calc = compute(&m.inputs(40.0, 8.0, 12.0, 1.0, true));
+    assert!(calc.current.lb == 2712.0 && calc.takeoff.lb == 2751.0 && calc.landing.lb == 2640.0);
     assert!(!m.key(7) && m.stage == 1 && m.proposed == 26.0);
-    assert!(!m.key(10) && m.stage == 0 && m.proposed == 32.4);
+    assert!(has_text(&fuel_scene(&m), "+0.0"));
+    assert!(!m.key(2) && has_text(&fuel_scene(&m), "+30.0"));
+    assert!(!m.key(10) && m.stage == 1 && m.proposed == 26.0 && m.changed_fuel);
+    assert!(!m.key(18) && m.stage == 0 && m.proposed == 32.4 && !m.changed_fuel);
     assert!(!m.key(17));
     m.open(0.2, &data, false, false);
     assert!(!m.key(16) && m.proposed == 0.0);
@@ -223,35 +226,39 @@ fn fuel_entry_editor_and_page() {
     }
     m.open(32.0, &data, true, true);
     assert!(m.stage == 2 && m.from_map && !m.changed_fuel);
-    let calc = compute(&m.inputs(40.0, 32.0, 12.0, 1.0, true));
+    let calc = compute(&m.inputs(40.0, 8.0, 12.0, 1.0, true));
     assert!(calc.current.lb == 2796.0 && calc.ramp.lb == 2844.0 && calc.landing.lb == 2724.0);
     assert!(!m.key(3) && m.graph && !m.zoom);
     assert!(!m.key(3) && m.graph && m.zoom);
     assert!(!m.key(11) && !m.graph && !m.zoom);
-    assert!(!m.key(19) && m.field == 0);
+    assert!(!m.key(19) && m.field == 7);
+    assert!(!m.key(15) && m.field == 6);
+    for digit in [23, 23] {
+        assert!(!m.key(digit));
+    }
+    assert!(m.plan.reserve_lb == 33.0 && !m.key(17) && m.field == 0);
     assert!(!m.key(13) && m.editing && m.plan.load[0] == 181.0);
     assert!(!m.key(18) && !m.editing && m.plan.load[0] == 180.0);
     for digit in [21, 27, 25] {
         assert!(!m.key(digit));
     }
     assert!(m.plan.load[0] == 175.0 && !m.key(17) && !m.editing);
+    assert_eq!(m.field, 1);
+    assert!(!m.key(16) && m.field == 0);
     assert!(!m.key(16) && m.field == 6);
-    for digit in [25, 30, 25] {
-        assert!(!m.key(digit));
-    }
-    assert!(m.plan.reserve_gal == 5.5 && !m.key(17));
+    assert_eq!(m.plan.reserve_gal(), 5.5);
     assert!(!m.key(15) && m.field == 0);
     assert!(!m.key(19) && m.field == -1);
     assert!(m.key(11) && !m.changed_fuel && m.plan.load[0] == 175.0 && data.load[0] == 180.0);
     let mut saved = m.plan;
     saved.import(180.0, 240.0, 0.0);
-    assert!(saved.load[0] == 175.0 && saved.reserve_gal == 5.5);
+    assert!(saved.load[0] == 175.0 && saved.reserve_gal() == 5.5);
     saved.import(360.25, 445.3, 130.1);
     assert!(
         saved.load[0] + saved.load[1] == 360.25
             && saved.load[2] + saved.load[3] + saved.load[4] == 445.3
     );
-    assert!(saved.load[5] == 130.1 && saved.reserve_gal == 5.5);
+    assert!(saved.load[5] == 130.1 && saved.reserve_gal() == 5.5);
     saved.import(0.0, f64::NAN, 0.0);
     assert!(!saved.valid);
 }
@@ -309,6 +316,7 @@ fn verify(remaining: f64, landing: f64, zoom: bool) -> f32 {
     let input = Inputs {
         load: [200.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         reserve_gal: 5.0,
+        taxi_lb: wb::TAXI_LB,
         initial_gal: 28.0,
         remaining_gal: remaining / 6.0,
         gph: 10.0,
@@ -423,6 +431,42 @@ fn stock_view_draws_nothing() {
     assert_eq!(draw(&mut rt, false), None);
     assert_eq!(draw(&mut rt, true), None);
     assert_eq!(counters(&rt), [0.0; 4]);
+}
+
+#[test]
+fn parked_map_uses_the_same_live_reading_in_both_strips_and_the_dial_page() {
+    let mut rt = running();
+    rt.flight.running = 0.0;
+    rt.flight.park = 1.0;
+    rt.flight.rpm = 0.0;
+    rt.flight.parked_pressure_pa = Some(29.731 * 3386.39);
+    rt.flight.map_inhg = 28.7373;
+    for _ in 0..6 {
+        rt.flight.update_map_rest(0.05);
+    }
+    for (pfd, view) in [
+        (false, View::Compact),
+        (true, View::BackupStrip),
+        (false, View::BackupStrip),
+    ] {
+        let page = render(&mut rt, pfd, view).unwrap();
+        assert_eq!(layer_of(&page.scene, "29.7"), Layer::Indications);
+        assert!(!has_text(&page.scene, "28.7"));
+        for (map, gea) in [(true, false), (false, true)] {
+            rt.eis.bad_map = map;
+            rt.eis.bad_gea = gea;
+            let failed = render(&mut rt, pfd, view).unwrap();
+            assert!(!has_text(&failed.scene, "29.7"));
+            assert!(!has_text(&failed.scene, "28.7"));
+        }
+        rt.eis.bad_map = false;
+        rt.eis.bad_gea = false;
+    }
+    let dial = render(&mut rt, false, View::Engine).unwrap().dials.unwrap();
+    assert!((dial.values[2] - 29.731).abs() < 0.00001);
+    rt.flight.park = 0.0;
+    let next = render(&mut rt, false, View::Compact).unwrap();
+    assert_eq!(layer_of(&next.scene, "28.7"), Layer::Indications);
 }
 
 #[test]
@@ -588,6 +632,36 @@ fn every_callback_counts_even_when_nothing_changes() {
 }
 
 #[test]
+fn one_estimate_reaches_both_strips_the_dial_and_the_pfd_number() {
+    use super::compose;
+    let mut rt = running();
+    rt.eis.power.sample(Some(72.2), 0.02);
+    let mut frame = EngineFrame::default();
+    indications(&rt, &mut frame, 0.);
+    assert!((frame.values[0] - 72.2).abs() < 0.001);
+    for (view, label) in [
+        (Shown::Power, "72%"),
+        (Shown::Strip, "72"),
+        (Shown::System, "72"),
+    ] {
+        assert!(has_text(&compose(&rt, view, false).scene, label));
+    }
+    assert_eq!(rt.eis.power.value(), Some(72.2));
+    rt.eis.bad_oat = true;
+    assert!(has_text(&compose(&rt, Shown::Power, false).scene, "65%"));
+    rt.eis.sensors.selected[1].adc = 1;
+    rt.eis.sensors.air = [true; 2];
+    rt.eis.sensors.oat = [false, true];
+    assert!(has_text(&compose(&rt, Shown::Strip, true).scene, "72"));
+    rt.eis.sensors.air[1] = false;
+    assert!(!has_text(&compose(&rt, Shown::Strip, true).scene, "72"));
+    rt.eis.bad_gea = true;
+    indications(&rt, &mut frame, 0.);
+    assert!(frame.values[0].is_nan());
+    assert_eq!(rt.flight.power_pct, 65.);
+}
+
+#[test]
 fn the_pilot_display_field_shows_the_strip_reading() {
     let mut rt = running();
     let c = render(&mut rt, true, View::Power).unwrap();
@@ -730,6 +804,30 @@ fn lean_assist_peaks_reach_the_dial_page() {
 }
 
 #[test]
+fn loss_of_tachometer_leaves_valid_oil_pressure_visible() {
+    let mut rt = running();
+    rt.eis.bad_rpm = true;
+    let mut frame = EngineFrame::default();
+    for (psi, ink) in [
+        (24.9, 0xffff0000),
+        (25.0, 0xffffffff),
+        (52.0, 0xffffffff),
+        (70.0, 0xffffffff),
+        (105.0, 0xffffff00),
+        (116.0, 0xffff0000),
+    ] {
+        rt.eis.oil_psi = psi;
+        indications(&rt, &mut frame, 0.0);
+        assert!(frame.values[0].is_nan() && frame.values[1].is_nan());
+        assert_eq!(frame.values[5], psi as f32);
+        assert_eq!(frame.colors[5], ink);
+    }
+    rt.eis.bad_oil_p = true;
+    indications(&rt, &mut frame, 0.0);
+    assert!(frame.values[5].is_nan());
+}
+
+#[test]
 fn indications_colour_and_flash_out_of_limit_values() {
     let mut rt = running();
     rt.flight.oil_f = 245.0;
@@ -793,7 +891,7 @@ fn editor(rt: &mut Runtime, stage: u8, zoom: bool) {
     plan.import(180.0, 240.0, 30.0);
     rt.eis.editor.open(30.0, &plan, stage == 2, false);
     if stage == 2 {
-        rt.eis.calculation = rt.eis.editor.inputs(40.0, 30.0, 10.5, 1.0, true);
+        rt.eis.calculation = rt.eis.editor.inputs(40.0, 10.0, 10.5, 1.0, true);
         rt.eis.sheet_result = compute(&rt.eis.calculation);
         rt.eis.editor.field = 2;
         rt.eis.editor.editing = true;
@@ -854,7 +952,7 @@ fn bezel_command_names_match_the_shared_display() {
     }
     assert_eq!(keys[..expected.len()], expected);
     assert!(
-        keys[expected.len()..]
+        keys[expected.len()..expected.len() + 19]
             .iter()
             .all(|k| k.starts_with("sim/GPS/gcu478/"))
     );
@@ -1048,7 +1146,7 @@ mod pictures {
         let mut plan = Plan::default();
         plan.import(480.0, 500.0, 150.0);
         heavy.eis.editor.open(56.0, &plan, true, false);
-        heavy.eis.calculation = heavy.eis.editor.inputs(56.0, 56.0, 10.5, 1.0, true);
+        heavy.eis.calculation = heavy.eis.editor.inputs(56.0, 0.0, 10.5, 1.0, true);
         heavy.eis.sheet_result = compute(&heavy.eis.calculation);
         heavy.eis.editor.field = 6;
         save(
@@ -1057,4 +1155,112 @@ mod pictures {
             &render(&mut heavy, false, View::Engine).unwrap(),
         );
     }
+}
+
+#[test]
+fn system_page_retains_upper_engine_values_and_uses_only_the_left_strip_and_keys() {
+    use crate::eis::Backup;
+    let mut rt = running();
+    rt.flight.condition.hours = 30.4;
+    rt.eis.forecast.hours = 2.;
+    rt.eis.submenu = [Backup::System, Backup::Engine];
+    let pfd = render(&mut rt, true, View::BackupStrip).unwrap();
+    let mfd = render(&mut rt, false, View::BackupStrip).unwrap();
+    assert_eq!(pfd.shown, Shown::System);
+    assert_eq!(mfd.shown, Shown::Strip);
+    assert_eq!(pfd.shown.region(), [0, 57, 151, 742]);
+    for c in [&pfd, &mfd] {
+        assert!(c.dials.is_none());
+        assert_eq!(c.extra, [[0, 742, 939, 768]]);
+        assert_inside(&c.scene);
+        let row = softkeys(&c.scene);
+        assert_eq!(row[11], "BACK");
+        assert!(row[3..11].iter().all(String::is_empty) && row[12].is_empty());
+        for word in ["RPM", "2500", "25.0", "65"] {
+            assert!(has_text(&c.scene, word), "{word}");
+        }
+    }
+    assert_eq!(&softkeys(&pfd.scene)[1..3], ["ENGINE", "SYSTEM*"]);
+    assert_eq!(&softkeys(&mfd.scene)[1..3], ["ENGINE*", "SYSTEM"]);
+    for word in [
+        "Fuel Calc",
+        "GAL Dest",
+        "19.0",
+        "FFlow GPH",
+        "10.5",
+        "10.0",
+        "40.0",
+        "3+49",
+        "Econ NMPG",
+        "13.3",
+        "Electrical",
+        "Batt1",
+        "+2",
+        "Alt1",
+        "+40",
+        "Alt2",
+        "+30",
+        "Ess Bus",
+        "28.0",
+        "M. Bus 1",
+        "28.1",
+        "M. Bus 2",
+        "28.2",
+        "Misc",
+        "Eng Hrs",
+        "30.4",
+    ] {
+        assert!(has_text(&pfd.scene, word), "{word}");
+    }
+    for hidden in ["Range", "Oxy PSI", "Anti-Ice GAL", "RST FUEL", "ASSIST"] {
+        assert!(!has_text(&pfd.scene, hidden));
+    }
+    assert!(!has_text(&mfd.scene, "Electrical"));
+    for item in &pfd.scene.items {
+        if let Shape::Text {
+            x,
+            size,
+            align,
+            text,
+            ..
+        } = &item.shape
+        {
+            let [l, r] = text_span(*x, *size, *align, text);
+            assert!(l >= 0.0 && r <= 151.0, "{text} {l} {r}");
+        }
+    }
+    let c = render(&mut rt, true, View::Power).unwrap();
+    assert!(c.scene.softkeys.is_none());
+    assert_eq!(rt.eis.submenu, [Backup::Normal, Backup::Engine]);
+}
+
+#[test]
+fn interrupted_system_keeps_used_remaining_and_hours_but_no_live_values() {
+    use crate::eis::Backup;
+    let mut rt = running();
+    rt.flight.condition.hours = 30.4;
+    rt.eis.forecast.hours = 2.;
+    rt.eis.bad_gea = true;
+    rt.eis.stats = data::fuel(50., 10., f64::NAN, 0.);
+    rt.eis.submenu = [Backup::System, Backup::Engine];
+    let c = render(&mut rt, true, View::BackupStrip).unwrap();
+    for word in ["---", "10.0", "40.0", "--:--", "30.4"] {
+        assert!(has_text(&c.scene, word), "{word}");
+    }
+    for word in ["2500", "25.0", "65", "10.5", "28.0", "+40", "19.0", "13.3"] {
+        assert!(!has_text(&c.scene, word), "{word}");
+    }
+    assert_inside(&c.scene);
+    let strip = render(&mut rt, false, View::BackupStrip).unwrap();
+    assert!(has_text(&strip.scene, "10.0"));
+    rt.eis.bad_gea = false;
+    rt.eis.bad_adc = true;
+    for v in [View::Power, View::BackupStrip] {
+        let c = render(&mut rt, true, v).unwrap();
+        assert!(!has_text(&c.scene, "65"));
+    }
+    let c = render(&mut rt, false, View::Engine).unwrap();
+    let frame = c.dials.unwrap();
+    assert!(frame.values[0].is_nan());
+    assert!(frame.values[1].is_finite() && frame.values[2].is_finite());
 }

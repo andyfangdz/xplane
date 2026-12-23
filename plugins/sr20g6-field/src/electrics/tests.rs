@@ -60,6 +60,13 @@ impl Rig {
         self.press(Action::Breaker(breaker.index()));
     }
 
+    fn check_sensors(&self, primary: i32, secondary: i32) {
+        for flag in ["rel_g_arthorz", "rel_adc_comp"] {
+            assert_eq!(self.flag(flag), primary, "{flag}");
+            assert_eq!(self.flag(&format!("{flag}_2")), secondary, "{flag}_2");
+        }
+    }
+
     fn owned_count(&mut self) -> usize {
         let mut n = 0;
         self.rt.electrics.each_slave(|s| {
@@ -144,6 +151,183 @@ fn near(value: f64, low: f64, high: f64) -> bool {
 const BAT1: f64 = feed::BAT1 as f64;
 const BAT2: f64 = feed::BAT2 as f64;
 
+fn gps_rig() -> Rig {
+    let mut r = Rig::new();
+    start(&mut r.rt, &mut r.board, &mut Commands::default());
+    assert!(r.rt.eis.gps1.bind(&*r.sim) && r.rt.eis.gps2.bind(&*r.sim));
+    r.sim.set_float(r.e().capacity.name, 0, 240.);
+    for i in 0..2 {
+        r.sim.set_float(r.e().charge.name, i, 240.);
+        r.set_i(&r.e().switches, i, 1);
+    }
+    r.engine(true);
+    r.run(2., 0.02);
+    assert!(r.fed(Breaker::Gia1) && r.fed(Breaker::Gia2));
+    r
+}
+
+#[test]
+fn gps_loss_uses_the_shared_solution_and_recovers_on_either_receiver() {
+    use Fault::{Gps1, Gps2};
+    for (first, second) in [(Gps1, Gps2), (Gps2, Gps1)] {
+        let mut r = gps_rig();
+        let a = Action::Fault(first as usize);
+        let b = Action::Fault(second as usize);
+        r.press(a);
+        r.step(0.02);
+        assert_eq!(r.failure("rel_gps").writes, 0);
+        r.press(b);
+        r.step(0.02);
+        assert!(r.e().gps_loss.owned && r.flag("rel_gps") == 6);
+        release(&mut r.rt);
+        assert_eq!(r.flag("rel_gps"), 0);
+        r.step(0.02);
+        assert_eq!(r.flag("rel_gps"), 6);
+        r.press(a);
+        r.step(0.02);
+        assert_eq!(r.flag("rel_gps"), 0);
+        let cb = if first == Gps1 {
+            Breaker::Gia1
+        } else {
+            Breaker::Gia2
+        };
+        r.breaker(cb);
+        r.step(0.02);
+        assert_eq!(r.flag("rel_gps"), 6);
+        r.breaker(cb);
+        r.step(0.02);
+        assert_eq!(r.flag("rel_gps"), 0);
+        r.press(a);
+        r.step(0.02);
+        reset(&mut r.rt);
+        assert_eq!(r.flag("rel_gps"), 0);
+        assert_eq!(r.e().fault, [0.0; FAULT_COUNT]);
+        assert_eq!(r.failure("rel_gps2").writes, 0);
+    }
+}
+
+#[test]
+fn gps_practice_leaves_schedules_external_faults_and_manual_repairs_alone() {
+    let mut r = gps_rig();
+    for foreign in 1..=6 {
+        r.set_flag("rel_gps", foreign);
+        r.press(Action::Fault(Fault::Gps2 as usize));
+        r.press(Action::Fault(Fault::Gps1 as usize));
+        r.step(0.02);
+        assert!(!r.e().gps_loss.owned && r.e().gps_loss.held);
+        reset(&mut r.rt);
+        assert_eq!(r.flag("rel_gps"), foreign);
+    }
+    r.set_flag("rel_gps", 0);
+    r.set_flag("rel_gps2", 6);
+    r.press(Action::Fault(Fault::Gps1 as usize));
+    r.step(0.02);
+    assert!(r.e().gps_loss.owned && r.flag("rel_gps") == 6);
+    r.set_flag("rel_gps", 0);
+    r.step(0.02);
+    assert!(r.e().gps_loss.held && !r.e().gps_loss.owned);
+    r.step(0.02);
+    assert_eq!(r.flag("rel_gps"), 0);
+    clear(&mut r.rt);
+    assert_eq!(r.flag("rel_gps2"), 6);
+}
+
+#[test]
+fn trim_draw_ends_with_motion_even_if_the_switch_is_held() {
+    let mut r = Rig::new();
+    start(&mut r.rt, &mut r.board, &mut Commands::default());
+    r.sim.set_float(r.e().capacity.name, 0, 240.);
+    r.sim.set_float(r.e().charge.name, 0, 240.);
+    r.set_i(&r.e().switches, 0, 1);
+    r.set_i(&r.e().switches, 1, 1);
+    r.engine(true);
+    r.run(2., 0.02);
+    for (sensor, cb) in [
+        (r.e().pitch_trim.name, Breaker::PitchTrim),
+        (r.e().roll_trim.name, Breaker::RollTrim),
+    ] {
+        for sign in [1., -1.] {
+            for n in 1..=8 {
+                r.sim.set_float(sensor, 0, sign * 0.0005 * n as f32);
+                r.step(0.005);
+                assert!(
+                    r.e().model.amps[cb.index()] > 0.7,
+                    "{cb:?} sample {n} on {}",
+                    r.label()
+                );
+            }
+            r.step(0.005);
+            assert_eq!(r.e().model.amps[cb.index()], 0.);
+        }
+        r.breaker(cb);
+        r.sim.set_float(sensor, 0, 0.02);
+        r.step(0.01);
+        assert_eq!(r.e().model.amps[cb.index()], 0.);
+        r.breaker(cb);
+        r.step(0.01);
+        assert_eq!(r.e().model.amps[cb.index()], 0.);
+    }
+}
+
+#[test]
+fn standby_panes_revert_on_field_disable_but_stay_dark_without_power() {
+    let mut r = Rig::new();
+    start(&mut r.rt, &mut r.board, &mut Commands::default());
+    r.rt.standby.glass.device = true;
+    r.rt.standby.glass.available = true;
+    r.rt.standby.bound = true;
+    assert_eq!(r.board.read(&r.rt, "standby_device"), Some(1.));
+    r.rt.flight.enabled = 0.;
+    clear(&mut r.rt);
+    assert_eq!(r.board.read(&r.rt, "standby_device"), Some(0.));
+    r.rt.flight.enabled = 1.;
+    assert_eq!(r.board.read(&r.rt, "standby_device"), Some(1.));
+    r.rt.standby.glass.available = false;
+    assert_eq!(r.board.read(&r.rt, "standby_device"), Some(0.));
+}
+
+#[test]
+fn convenience_branch_operates_with_the_bus_masters_off() {
+    let mut r = Rig::new();
+    let mut commands = Commands::default();
+    start(&mut r.rt, &mut r.board, &mut commands);
+    r.sim.set_float(r.e().capacity.name, 0, 240.);
+    r.sim.set_float(r.e().charge.name, 0, 240.);
+    assert!(r.rt.study.doors.bind(&*r.sim));
+    let doors = r.rt.study.doors.name;
+    r.step(0.1);
+    assert!(r.fed(Breaker::ConvLights));
+    assert_eq!(r.board.read(&r.rt, "cabin_light_mode"), Some(1.));
+    assert_eq!(r.board.read(&r.rt, "dome_lit"), Some(0.));
+    r.sim.set_float(doors, 1, 1.);
+    r.step(0.1);
+    assert_eq!(r.board.read(&r.rt, "dome_lit"), Some(1.));
+    assert_eq!(r.board.read(&r.rt, "steps_lit"), Some(1.));
+    assert!(r.board.read(&r.rt, "cb_conv_lights_amps").unwrap() > 0.55);
+    r.breaker(Breaker::ConvLights);
+    r.step(0.1);
+    assert_eq!(r.board.read(&r.rt, "dome_lit"), Some(0.));
+    assert_eq!(r.board.read(&r.rt, "cb_conv_lights_amps"), Some(0.));
+    r.breaker(Breaker::ConvLights);
+    r.sim.set_float(doors, 1, 0.);
+    r.sim.set_float(doors, 2, 1.);
+    r.step(0.1);
+    assert_eq!(r.board.read(&r.rt, "baggage_lit"), Some(1.));
+    assert_eq!(r.board.read(&r.rt, "steps_lit"), Some(0.));
+    r.press(commands.action("cabin_light_off").unwrap());
+    r.step(0.1);
+    assert_eq!(r.board.read(&r.rt, "baggage_lit"), Some(0.));
+    r.press(commands.action("cabin_light_on").unwrap());
+    r.step(0.1);
+    assert_eq!(r.board.read(&r.rt, "dome_lit"), Some(1.));
+    assert_eq!(r.board.read(&r.rt, "steps_lit"), Some(0.));
+    r.press(Action::Short(Breaker::ConvLights.index()));
+    r.run(2., 0.1);
+    assert_eq!(r.board.read(&r.rt, "fuse_conv_open"), Some(1.));
+    assert_eq!(r.board.read(&r.rt, "dome_lit"), Some(0.));
+    assert_eq!(r.board.read(&r.rt, "baggage_lit"), Some(0.));
+}
+
 #[test]
 fn network_drives_the_simulator_and_leaves_others_alone() {
     let mut r = Rig::new();
@@ -181,6 +365,10 @@ fn network_drives_the_simulator_and_leaves_others_alone() {
         "backup",
         "bat1_wh",
         "bat2_minutes",
+        "pfd_powered",
+        "mfd_powered",
+        "fuse_conv_open",
+        "fuse_alt2_amps",
         "source_mask",
         "bat2_available",
         "bat1_discharge_w",
@@ -191,19 +379,42 @@ fn network_drives_the_simulator_and_leaves_others_alone() {
         "cb_stby_a_amps",
         "short_pitot",
         "fault_alt1_volts",
+        "fault_gps1",
+        "fault_gps2",
         "ground_power",
         "alt2_amps",
         "bat1_charge_pct",
+        "standby_device",
+        "standby_draws",
+        "standby_knob_page",
+        "standby_cursor",
+        "standby_detent",
+        "standby_metric",
+        "standby_mbar",
+        "standby_barometer_adjusting",
+        "audio_direct",
+        "audio_selection_blocked",
     ] {
         assert!(r.board.has(name), "{name}");
     }
     assert_eq!(
         r.board.len(),
-        4 * Breaker::COUNT + 2 * 2 + FAULT_COUNT + 2 * Node::COUNT + 48 + EQUIPMENT.len() + 2 + 8
+        4 * Breaker::COUNT
+            + 2 * 2
+            + FAULT_COUNT
+            + 2 * Node::COUNT
+            + 50
+            + 2 * Fuse::COUNT
+            + EQUIPMENT.len()
+            + 2 // audio panel fail-safe selectors
+            + 2
+            + 8 // standby module state
+            + 8 // standby panel and knob
+            + 8 // selector, two timers, four lamp groups and halo level
     );
     assert_eq!(
         commands.entries.len(),
-        2 * Breaker::COUNT + PART_COUNT + FAULT_COUNT + 2 + standby::COMMANDS.len()
+        2 * Breaker::COUNT + PART_COUNT + FAULT_COUNT + 2 + standby::COMMANDS.len() + 3
     );
 
     // Cold and dark. Nothing is claimed and the batteries are left alone.
@@ -237,7 +448,7 @@ fn network_drives_the_simulator_and_leaves_others_alone() {
             && r.e().available[0] == 0.0
     );
     assert!(
-        near(r.e().reserve_min[1], 30.0, 120.0)
+        near(r.e().reserve_min[1], 30.0, 32.0)
             && r.e().reserve_min[0] == -1.0
             && r.e().discharge_w[1] > 50.0
     );
@@ -246,14 +457,23 @@ fn network_drives_the_simulator_and_leaves_others_alone() {
             && r.fed(Breaker::Adahrs1)
             && !r.fed(Breaker::MfdA)
             && !r.fed(Breaker::Nav)
-            && r.owned_count() == 0
+            && !r.fed(Breaker::Adahrs2)
+            && r.owned_count() == 2
     );
+    r.check_sensors(0, 6);
     assert!(
         r.e().node_volts[Node::Ess1.index()] > 23.0
             && r.e().node_volts[Node::Main1.index()] == 0.0
             && r.e().relay[1] == 1.0
             && r.e().relay[0] == 0.0
     );
+
+    // Power off completely. Do not leave the secondary unit failed.
+    r.set_i(&switches, 1, 0);
+    r.run(0.5, 0.05);
+    r.check_sensors(0, 0);
+    assert_eq!(r.owned_count(), 0);
+    r.set_i(&switches, 1, 1);
 
     // Both batteries. BAT 1 carries the main buses.
     r.set_i(&switches, 0, 1);
@@ -338,6 +558,10 @@ fn network_drives_the_simulator_and_leaves_others_alone() {
     // A blown MCU fuse is named, and the reset replaces it.
     r.rt.electrics.model.blown[Fuse::Alt1.index()] = true;
     r.run(1.0, 0.05);
+    assert_eq!(r.board.read(&r.rt, "fuse_alt1_open"), Some(1.0));
+    assert_eq!(r.board.read(&r.rt, "fuse_alt1_amps"), Some(0.0));
+    assert_eq!(r.board.read(&r.rt, "fuse_alt2_open"), Some(0.0));
+    assert_eq!(r.board.read(&r.rt, "pfd_powered"), Some(1.0));
     assert!(
         r.e().fuses_open == 1.0
             && alternator_state(&r.rt, 0) == "FUSE OPEN"
@@ -461,6 +685,7 @@ fn network_drives_the_simulator_and_leaves_others_alone() {
                     | Breaker::Bat2
                     | Breaker::Starter
                     | Breaker::Landing
+                    | Breaker::ConvLights
                     | Breaker::StbyA
                     | Breaker::StbyB
                     | Breaker::EssPower
@@ -720,15 +945,48 @@ fn network_drives_the_simulator_and_leaves_others_alone() {
             && r.flag("rel_ice_pitot_heat1") == 0
     );
 
-    // Both ADAHRS feeds, then the standby module on its own battery.
+    // Two independent sensor units, then the standby module on its own battery.
+    r.check_sensors(0, 0);
+    for (first, second, states) in [
+        (Breaker::Adahrs1, Breaker::Adahrs2, [6, 0]),
+        (Breaker::Adahrs2, Breaker::Adahrs1, [0, 6]),
+    ] {
+        r.breaker(first);
+        r.step(0.05);
+        r.check_sensors(states[0], states[1]);
+        assert_eq!(r.e().adahrs_fed, states.map(|v| num(v == 0)));
+        r.breaker(second);
+        r.step(0.05);
+        r.check_sensors(6, 6);
+        r.breaker(first);
+        r.step(0.05);
+        r.check_sensors(states[1], states[0]);
+        r.breaker(second);
+        r.step(0.05);
+        r.check_sensors(0, 0);
+    }
+    // Do not change an instructor's scheduled ADC or active AHRS failure.
+    r.set_flag("rel_adc_comp", 3);
+    r.set_flag("rel_g_arthorz_2", 6);
     r.breaker(Breaker::Adahrs1);
-    r.step(0.05);
-    assert!(
-        r.e().adahrs_fed[0] == 0.0 && r.e().adahrs_fed[1] != 0.0 && r.flag("rel_adc_comp") == 0
-    );
     r.breaker(Breaker::Adahrs2);
     r.step(0.05);
-    assert!(r.flag("rel_adc_comp") == 6 && r.flag("rel_g_arthorz") == 6);
+    assert_eq!(r.flag("rel_adc_comp"), 3);
+    assert_eq!(r.flag("rel_g_arthorz"), 6);
+    assert_eq!(r.flag("rel_adc_comp_2"), 6);
+    assert_eq!(r.flag("rel_g_arthorz_2"), 6);
+    r.press(Action::ResetBreakers);
+    r.step(0.05);
+    assert_eq!(r.flag("rel_adc_comp"), 3);
+    assert_eq!(r.flag("rel_g_arthorz"), 0);
+    assert_eq!(r.flag("rel_adc_comp_2"), 0);
+    assert_eq!(r.flag("rel_g_arthorz_2"), 6);
+    r.set_flag("rel_adc_comp", 0);
+    r.set_flag("rel_g_arthorz_2", 0);
+    r.breaker(Breaker::Adahrs1);
+    r.breaker(Breaker::Adahrs2);
+    r.step(0.05);
+    r.check_sensors(6, 6);
     r.breaker(Breaker::StbyA);
     r.breaker(Breaker::StbyB);
     r.run(1.0, 0.05);
@@ -762,6 +1020,7 @@ fn network_drives_the_simulator_and_leaves_others_alone() {
             && r.e().relay[0] == 0.0
     );
     assert!(r.flag("rel_esys") == 6 && r.flag("rel_esys2") == 6 && r.flag("rel_esys3") == 0);
+    r.check_sensors(0, 6);
     let stored = r.sim.value(charge.name);
     assert!(stored.writes != 0 && near(f64::from(stored.f[0]), 35.0, 37.0) && stored.f[1] > 230.0);
     // Ground power needs a parked aircraft and the BAT 1 switch.

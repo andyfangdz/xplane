@@ -7,6 +7,7 @@ use crate::{
     sim::fake::FakeSim,
 };
 use sr20g6_core::braking::Phase;
+use sr20g6_core::elec::Breaker;
 use sr20g6_ui::{
     page::{Block, Page, Text, Tone, text},
     view::Action as Ui,
@@ -101,24 +102,30 @@ fn start_lists_values_and_commands() {
     let mut board = Board::default();
     let mut commands = Commands::default();
     assert!(start(&mut rt, &mut board, &mut commands));
-    // 31 Systems values, then the crew alerting system's.
-    assert_eq!(board.len(), 31 + 11 + crate::cas::LINES);
+    // 46 Systems values, then the crew alerting system's.
+    let test_values = ["ann_test", "ann_test_chimes", "ann_test_played"];
+    assert_eq!(board.len(), 46 + 18 + crate::cas::LINES + test_values.len());
+    for key in test_values {
+        assert_eq!(board.read(&rt, key), Some(0.));
+    }
     assert_eq!(board.entries()[0].key, "accessory_connected");
-    assert_eq!(board.entries()[30].key, "oil_25_seconds");
+    assert_eq!(board.entries()[45].key, "oil_25_seconds");
     assert_eq!(board.read(&rt, "accessory_connected"), Some(1.0));
     assert_eq!(board.read(&rt, "oil_25_seconds"), Some(-1.0));
-    assert_eq!(commands.entries.len(), 27);
+    assert_eq!(commands.entries.len(), 32);
     assert_eq!(
-        commands.entries[26].action,
+        commands.entries[31].action,
         Action::Study(crate::cas::BUTTON)
     );
-    for (i, entry) in commands.entries.iter().take(26).enumerate() {
+    for (i, entry) in commands.entries.iter().take(31).enumerate() {
         assert_eq!(entry.action, Action::Study(i));
         assert_eq!(entry.menu, i < 4 || i == 21 || i == 22, "{}", entry.key);
         assert_eq!(entry.key, BUTTONS[i].0);
     }
     assert_eq!(commands.entries[21].key, "braking");
     assert_eq!(commands.entries[25].key, "accessory");
+    assert_eq!(commands.entries[26].key, "vent_panel");
+    assert_eq!(commands.entries[30].key, "vent_recirc");
     assert!(rt.study.gps_scale.bound() && rt.study.supplemental.bound());
     // A second start finds the names taken.
     assert!(!start(&mut rt, &mut board, &mut commands));
@@ -166,7 +173,7 @@ fn tabs_show_cold_and_running() {
     assert_eq!(cell(&shown, 0, 1, 1), "ALT 2   -3 A   OFF");
     assert_eq!(cell(&shown, 0, 2, 0), "BAT 1   +1.2 A   97%");
     assert_eq!(cell(&shown, 0, 3, 0), "Relay open");
-    assert_eq!(cell(&shown, 0, 3, 1), "Relay open   42 min left");
+    assert_eq!(cell(&shown, 0, 3, 1), "Relay open   ~42 min");
     assert!(shown.has("ALT 1 overvolt") && shown.has("FUEL FLOW SENSOR"));
     assert!(shown.has("All circuit breakers in"));
     assert!(shown.has("Fuel difference   0.0 gal    "));
@@ -175,10 +182,17 @@ fn tabs_show_cold_and_running() {
     let shown = drawn(&mut rt, MODES);
     assert!(shown.has("NATIVE FLIGHT GUIDANCE     /     2900 lb"));
     assert!(shown.has("GPS 1   ---      GPS 2   ---"));
-    assert_eq!(
-        shown.tone_of("CDI   OCN     GPS 1   FLAG"),
-        Some(Tone::Grey)
-    );
+    assert_eq!(shown.tone_of("CDI   OCN     GPS   FLAG"), Some(Tone::Grey));
+    for n in 0..2 {
+        let id = window::FAULT + crate::electrics::Fault::Gps1 as u32 + n;
+        assert!(shown.control(id).unwrap().enabled);
+        apply(&mut rt, Ui::Press(id));
+        assert!(page(&rt).control(id).unwrap().selected);
+        assert!(drawn(&mut rt, PANEL).control(id).is_none());
+        drawn(&mut rt, MODES);
+        apply(&mut rt, Ui::Press(id));
+        assert!(!page(&rt).control(id).unwrap().selected);
+    }
     assert!(shown.has("Servos   OFF"));
     let shown = drawn(&mut rt, ENGINE);
     assert!(shown.has("IO-390     /     LIVE"));
@@ -193,13 +207,13 @@ fn tabs_show_cold_and_running() {
     );
     assert_eq!(intake.state, Some(text("Intake normal", Tone::Grey)));
     let shown = drawn(&mut rt, ALERTS);
-    assert!(shown.has("Blower  0 / 3     Heat valve  0%     A/C  OFF"));
+    assert!(shown.has("Blower  0 / 3    Heat  0%    A/C  OFF    Controls off"));
     assert_eq!(
         shown.control(25).unwrap().name[0].text,
         "12V device   36 W connected"
     );
     assert!(shown.has("0.00 inHg"));
-    assert!(shown.has("Airflow    Panel 0%     Floor 0%     Defrost 0%"));
+    assert!(shown.has("Floor valve  closed     Windshield valve  closed"));
     assert!(shown.control(window::OUTLET).unwrap().selected);
     assert!(shown.control(window::BARO_SYNC).unwrap().enabled);
 }
@@ -306,7 +320,12 @@ fn controls_select_tabs_and_operate() {
     press(&mut rt, 23);
     assert_eq!((rt.study.brake_test, rt.study.co_test), (1.0, 1.0));
     press(&mut rt, window::OUTLET + 3);
-    assert_eq!(rt.study.outlet, 3.0);
+    assert_eq!(rt.study.cabin.outlet, 0);
+    rt.electrics.ready = 1.0;
+    rt.electrics.model.fed[Breaker::CabinAir.index()] = true;
+    cabin::sample(&mut rt);
+    press(&mut rt, window::OUTLET + 3);
+    assert_eq!(rt.study.cabin.outlet, 3);
     // Without the displays or power the barometer buttons are refused.
     assert!(!page(&rt).control(window::BARO_SYNC).unwrap().enabled);
     rt.eis.last_baro = 29.92;
@@ -331,7 +350,7 @@ fn controls_select_tabs_and_operate() {
     assert!(page(&rt).controls().iter().all(|c| !c.enabled));
     press(&mut rt, 25);
     press(&mut rt, window::OUTLET);
-    assert_eq!((rt.study.socket, rt.study.outlet), (0.0, 3.0));
+    assert_eq!((rt.study.socket, rt.study.cabin.outlet), (0.0, 3));
     sim.set_int("sim/time/paused", 0, 0);
 
     // Electrical: a practice fault and the reset button.
@@ -411,6 +430,57 @@ fn commands_show_tabs_and_need_a_parked_aircraft() {
     });
     dispatch(&mut rt, 25);
     assert_eq!(rt.study.socket, 1.0);
+}
+
+#[test]
+fn counts_a_single_frame_return_without_counting_a_wheel_transfer() {
+    let (mut rt, sim) = running();
+    sim.set_float("sim/flightmodel/position/groundspeed", 0, 35.);
+    sim.set_float("sim/flightmodel/position/local_vy", 0, 0.2);
+    sim.set_float("sim/flightmodel2/gear/tire_vertical_force_n_mtr", 2, 13.);
+    sim.set_float("sim/flightmodel2/gear/total_deflection_rate", 2, -0.04);
+    let mut sample = |wheels: [i32; 3]| {
+        for (i, value) in wheels.into_iter().enumerate() {
+            sim.set_int("sim/flightmodel2/gear/on_ground", i, value);
+        }
+        wheel_sample(&mut rt, 0.02);
+        (rt.study.wheels_off, rt.study.mains_off)
+    };
+    sim.set_float("sim/flightmodel/forces/fnrml_gear", 0, 8600.);
+    assert_eq!(sample([1, 1, 1]), (0.0, 0.0));
+    assert_eq!(sample([1, 0, 1]), (0.0, 0.0));
+    assert_eq!(sample([1, 1, 0]), (0.0, 0.0));
+    assert_eq!(sample([1, 0, 0]), (0.0, 1.0));
+    assert_eq!(sample([0, 0, 0]), (1.0, 1.0));
+    sim.set_float("sim/flightmodel/forces/fnrml_gear", 0, 13.);
+    assert_eq!(sample([0, 0, 1]), (1.0, 1.0));
+    assert_eq!(sample([0, 0, 0]), (2.0, 2.0));
+    assert_eq!(sample([0, 0, 0]), (2.0, 2.0));
+    assert!(
+        !sim.logged
+            .borrow()
+            .iter()
+            .any(|s| s.contains("[SR20 wheels]"))
+    );
+    for _ in 0..30 {
+        assert_eq!(sample([0, 0, 0]), (2., 2.));
+    }
+    let logs = sim.logged.borrow();
+    let frame = logs
+        .iter()
+        .find(|s| s.contains("[SR20 wheels] t=0.020000 "))
+        .unwrap();
+    for value in [
+        "ground=[0, 0, 1]",
+        "gear_N=13.000",
+        "vy_mps=0.20000",
+        "13.000]",
+        "-0.04000]",
+    ] {
+        assert!(frame.contains(value), "{frame}");
+    }
+    assert_eq!(rt.study.contact_s, 0.02);
+    assert_eq!(rt.study.contact_peak_n, 13.);
 }
 
 #[test]
@@ -518,6 +588,199 @@ fn gascolator_and_magneto_check() {
     assert!(shown.has("Oil pressure rise   ---"));
 }
 
+const FAN: &str = "laminar/sr22/climate_fan_speed";
+const MIX: &str = "laminar/sr22/temp_control";
+const COLD: &str = "sim/cockpit2/pressurization/actuators/air_cond_on";
+const DIMMER: &str = "sim/cockpit2/electrical/instrument_brightness_ratio_auto";
+
+fn cabin_rig() -> (Runtime, Rc<FakeSim>, Board) {
+    let (mut rt, sim) = running();
+    let mut board = Board::default();
+    electrics::start(&mut rt, &mut Board::default(), &mut Commands::default());
+    assert!(cabin::publish(&mut board));
+    rt.electrics.ready = 1.0;
+    for cb in [
+        Breaker::AcCond,
+        Breaker::AcCompr,
+        Breaker::CabinAir,
+        Breaker::CabinFan,
+    ] {
+        rt.electrics.model.fed[cb.index()] = true;
+    }
+    rt.study.tab = ALERTS;
+    sim.set_float(FAN, 0, 3.0);
+    sim.set_float(DIMMER, 4, 0.625);
+    (rt, sim, board)
+}
+
+#[test]
+fn ventilation_commands_and_window_drive_the_same_two_valves() {
+    let (mut rt, sim, board) = cabin_rig();
+    let lamps = [
+        "vent_panel_lamp",
+        "vent_feet_lamp",
+        "vent_split_lamp",
+        "vent_defrost_lamp",
+    ];
+    for i in [1, 3, 0, 2] {
+        dispatch(&mut rt, 26 + i);
+        for (k, lamp) in lamps.iter().enumerate() {
+            assert_eq!(
+                board.read(&rt, lamp),
+                Some(if k == i { 0.625 } else { 0.0 })
+            );
+        }
+        assert_eq!(
+            board.read(&rt, "cabin_floor_open"),
+            Some(crate::flight::num(i == 1 || i == 2))
+        );
+        assert_eq!(
+            board.read(&rt, "cabin_defrost_open"),
+            Some(crate::flight::num(i >= 2))
+        );
+        let id = window::OUTLET + i as u32;
+        assert!(page(&rt).control(id).unwrap().selected);
+        press(&mut rt, window::OUTLET);
+        assert_eq!(rt.study.cabin.outlet, 0);
+        press(&mut rt, id);
+        assert_eq!(board.read(&rt, "cabin_outlet"), Some(i as f64));
+    }
+    assert!(page(&rt).has("Floor valve  open     Windshield valve  open"));
+    sim.set_float(DIMMER, 4, 0.0);
+    cabin::sample(&mut rt);
+    assert_eq!(board.read(&rt, "vent_split_lamp"), Some(0.0));
+    assert_eq!(rt.study.cabin.outlet, 2);
+    sim.set_float(DIMMER, 4, 1.0);
+    for breaker in [Breaker::CabinFan, Breaker::CabinAir] {
+        rt.electrics.model.fed[breaker.index()] = false;
+        dispatch(&mut rt, 29);
+        assert_eq!(rt.study.cabin.blower, 0.0);
+        assert_eq!(
+            board.read(&rt, "vent_defrost_lamp"),
+            Some(crate::flight::num(breaker == Breaker::CabinFan))
+        );
+        rt.electrics.model.fed[breaker.index()] = true;
+        if breaker == Breaker::CabinFan {
+            dispatch(&mut rt, 28);
+        }
+    }
+    assert_eq!(rt.study.cabin.outlet, 2);
+    assert!(!page(&rt).control(window::OUTLET).unwrap().enabled);
+}
+
+#[test]
+fn cabin_fresh_air_heat_and_cooling_are_interlocked() {
+    let (mut rt, sim, board) = cabin_rig();
+    sim.set_float(MIX, 0, 0.75);
+    for fan in 0..=3 {
+        sim.set_float(FAN, 0, fan as f32);
+        dispatch(&mut rt, 30);
+        let c = &rt.study.cabin;
+        assert_eq!(c.blower, f64::from(fan));
+        assert!(!c.recirc && !c.ac);
+        assert_eq!(c.hot, if fan == 0 { 0.0 } else { 0.75 });
+    }
+    sim.set_int(COLD, 0, 1);
+    dispatch(&mut rt, 30);
+    assert_eq!(rt.study.cabin.hot, 0.0);
+    assert!(rt.study.cabin.ac && !rt.study.cabin.recirc);
+    assert_eq!(board.read(&rt, "vent_ac_lamp"), Some(0.625));
+    sim.set_float(MIX, 0, 0.0);
+    dispatch(&mut rt, 30);
+    assert_eq!(board.read(&rt, "vent_recirc_lamp"), Some(0.625));
+    assert!(page(&rt).control(window::RECIRC).unwrap().selected);
+    press(&mut rt, window::RECIRC);
+    assert!(!rt.study.cabin.recirc);
+    for lose in [FAN, MIX, COLD, "engine"] {
+        press(&mut rt, window::RECIRC);
+        assert!(rt.study.cabin.recirc);
+        match lose {
+            FAN => sim.set_float(FAN, 0, 0.0),
+            MIX => sim.set_float(MIX, 0, 0.025),
+            COLD => sim.set_int(COLD, 0, 0),
+            _ => rt.flight.running = 0.0,
+        }
+        cabin::sample(&mut rt);
+        assert!(!rt.study.cabin.recirc && !rt.study.cabin.can_recirc);
+        assert_eq!(rt.study.cabin.ac, lose == MIX);
+        assert!(!page(&rt).control(window::RECIRC).unwrap().enabled);
+        sim.set_float(FAN, 0, 3.0);
+        sim.set_float(MIX, 0, 0.0);
+        sim.set_int(COLD, 0, 1);
+        rt.flight.running = 1.0;
+        cabin::sample(&mut rt);
+        assert!(rt.study.cabin.can_recirc && !rt.study.cabin.recirc);
+    }
+    for key in [FAN, MIX, COLD, DIMMER] {
+        assert_eq!(sim.value(key).writes, 0);
+    }
+}
+
+#[test]
+fn loss_of_cooling_releases_recirculation_and_respects_external_failures() {
+    let (mut rt, sim, _) = cabin_rig();
+    sim.set_int(COLD, 0, 1);
+    for breaker in [
+        Breaker::AcCond,
+        Breaker::AcCompr,
+        Breaker::CabinFan,
+        Breaker::CabinAir,
+    ] {
+        dispatch(&mut rt, 30);
+        assert!(rt.study.cabin.recirc);
+        rt.electrics.model.fed[breaker.index()] = false;
+        cabin::sample(&mut rt);
+        let c = &rt.study.cabin;
+        assert!(!c.recirc && !c.ac);
+        assert_eq!(
+            c.blower > 0.0,
+            matches!(breaker, Breaker::AcCond | Breaker::AcCompr)
+        );
+        rt.electrics.model.fed[breaker.index()] = true;
+    }
+    let hvac = "sim/operation/failures/rel_HVAC";
+    sim.set_int(hvac, 0, 4);
+    dispatch(&mut rt, 30);
+    assert!(rt.study.cabin.recirc);
+    sim.set_int(hvac, 0, 6);
+    cabin::sample(&mut rt);
+    assert!(!rt.study.cabin.ac && !rt.study.cabin.recirc);
+    assert_eq!(sim.value(hvac).writes, 0);
+}
+
+#[test]
+fn late_climate_knobs_invalid_inputs_and_blocked_commands() {
+    let (mut rt, sim, board) = cabin_rig();
+    sim.set_int(COLD, 0, 1);
+    sim.missing
+        .borrow_mut()
+        .extend([FAN.to_owned(), MIX.to_owned()]);
+    dispatch(&mut rt, 30);
+    assert!(!rt.study.cabin.ac);
+    sim.missing.borrow_mut().clear();
+    sim.set_float(MIX, 0, f32::NAN);
+    dispatch(&mut rt, 30);
+    assert!(rt.study.cabin.ac && !rt.study.cabin.recirc);
+    sim.set_float(FAN, 0, f32::NAN);
+    sim.set_float(DIMMER, 4, f32::NAN);
+    cabin::sample(&mut rt);
+    assert!(!rt.study.cabin.ac);
+    assert_eq!(board.read(&rt, "vent_panel_lamp"), Some(0.0));
+    sim.set_float(FAN, 0, 1.0);
+    sim.set_float(MIX, 0, 0.0);
+    for key in [rt.refs.paused.name, rt.refs.replay.name] {
+        sim.set_int(key, 0, 1);
+        dispatch(&mut rt, 27);
+        dispatch(&mut rt, 30);
+        assert_eq!(rt.study.cabin.outlet, 0);
+        assert!(!rt.study.cabin.recirc);
+        sim.set_int(key, 0, 0);
+    }
+    rt.flight.active = 0.0;
+    dispatch(&mut rt, 29);
+    assert_eq!(rt.study.cabin.outlet, 0);
+}
+
 #[test]
 fn clear_forgets_the_flight() {
     let (mut rt, sim) = running();
@@ -543,7 +806,8 @@ fn clear_forgets_the_flight() {
     assert!(rt.study.alerts.brake_f.is_nan());
     assert_eq!((rt.study.co_test, rt.study.dipstick), (0.0, 0.0));
     assert_eq!(rt.flight.restricted, 0.0);
-    assert!(rt.study.fan_ref.is_null());
+    assert!(!rt.study.cabin.powered && !rt.study.cabin.recirc);
+    assert_eq!(rt.study.cabin.blower, 0.0);
     // The accessory switch is kept.
     assert_eq!(rt.study.socket, 0.0);
     assert!(!sim.window_visible(Window::Systems));

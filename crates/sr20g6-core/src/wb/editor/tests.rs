@@ -84,3 +84,58 @@ fn main() {
     assert!((c.station.planned - 142.68323).abs() < 0.001);
     assert!((c.station.actual - 142.909).abs() < 0.001);
 }
+
+#[test]
+fn tabs_and_weight_entry_follow_the_sr20_trainer() {
+    let mut plan = Plan::default();
+    plan.import(0.0, 0.0, 0.0);
+    let mut m = Editor::default();
+    m.open(56.0, &plan, false, false);
+    assert!(!m.key(3) && m.proposed - m.prior_fuel == -30.0);
+    assert!(!m.key(10) && m.proposed == 56.0 && m.stage == 1);
+    assert!(!m.key(3) && !m.key(11) && m.stage == 2);
+    assert_eq!(m.current_fuel(56.0, 0.3), 25.7);
+    assert!(!m.key(19) && m.field == 7);
+    assert!(!m.key(16) && m.field == 5);
+    assert!(!m.key(15) && m.field == 7);
+    for (digits, field) in [("12", 6), ("63", 0), ("185", 1)] {
+        for digit in digits.bytes() {
+            assert!(!m.key(i32::from(digit - b'0') + 20));
+        }
+        assert!(!m.key(17) && m.field == field);
+    }
+    let i = m.inputs(56.0, 0.5, 10.0, 1.0, false);
+    assert_eq!((i.taxi_lb, i.reserve_gal, i.load[0]), (12.0, 10.5, 185.0));
+    let result = compute(&i);
+    assert_eq!(result.ramp.lb - result.takeoff.lb, 12.0);
+    assert_eq!(result.ramp.lb - result.current.lb, 3.0);
+    assert!(m.key(11));
+    let mut confirmed = m.plan;
+    confirmed.import(180.0, 0.0, 30.0);
+    assert_eq!((confirmed.taxi_lb, confirmed.reserve_lb), (12.0, 63.0));
+    assert_eq!(plan.taxi_lb, TAXI_LB);
+    assert_eq!(plan.reserve_lb, 0.0);
+}
+
+#[test]
+fn pound_fields_are_whole_bounded_and_reversible() {
+    let mut plan = Plan::default();
+    plan.import(100.0, 0.0, 0.0);
+    let mut m = Editor::default();
+    m.open(25.0, &plan, true, true);
+    assert!(!m.key(19));
+    for field in [7, 6] {
+        assert_eq!(m.field, field);
+        let start = *m.value();
+        assert!(!m.key(30) && !m.editing);
+        for code in [23, 23, 26, 29, 13] {
+            assert!(!m.key(code));
+        }
+        assert_eq!(*m.value(), 336.0);
+        assert!(!m.key(31) && *m.value() == 33.0);
+        assert!(!m.key(18) && *m.value() == start);
+        assert!(!m.key(20) && !m.key(14) && *m.value() == 0.0);
+        assert!(!m.key(15));
+    }
+    assert_eq!(m.plan, plan);
+}

@@ -114,7 +114,7 @@ fn brake_authority_holds_static_and_fades_while_rolling() {
     assert_eq!(a.coefficient(0.0), a.hold);
     assert_eq!(a.coefficient(-0.2), a.hold);
     assert_eq!(a.coefficient(3.0), a.rolling);
-    assert_eq!(a.coefficient(30.0), a.rolling);
+    assert_eq!(a.coefficient(20.0), a.rolling);
     let mid = a.coefficient(1.75);
     assert!((mid - (a.hold + a.rolling) / 2.0).abs() < 1e-12);
     assert!(a.coefficient(f64::NAN).is_nan());
@@ -123,4 +123,69 @@ fn brake_authority_holds_static_and_fades_while_rolling() {
         ..Authority::default()
     };
     assert!(bad.coefficient(10.0).is_nan());
+}
+
+#[test]
+fn tire_load_correction_is_limited_and_does_not_drive_the_pedals() {
+    let mut m = super::MainLoad::default();
+    assert_eq!(m.factor(32., 1., 1.), 1.);
+    m.step(0.02, 2000., 2000.);
+    assert_eq!(m.factor(32., 1., 1.), 1.5);
+    assert_eq!(m.factor(32., 0.5, 0.5), 0.9375);
+    assert_eq!(m.factor(32., 0., 1.), 1.);
+    assert_eq!(m.factor(32., 1., 0.5), m.factor(-32., 0.5, 1.));
+    assert_eq!(m.factor(3., 1., 1.), 1.);
+    assert_eq!(m.factor(32., f64::NAN, 1.), 1.);
+    m.step(0.16, 7000., 7000.);
+    assert_eq!(m.newtons, 9000.);
+    m.step(0.16, 13000., 13000.);
+    assert_eq!(m.factor(20., 1., 1.), 0.75);
+    for (dt, l, r) in [
+        (0.0, 1., 1.),
+        (0.1, -1., 0.),
+        (0.1, 0., 0.),
+        (0.1, f64::NAN, 1.),
+        (0.1, 70000., 1.),
+    ] {
+        m.step(dt, l, r);
+        assert_eq!(m.newtons, 0.);
+        assert_eq!(m.factor(32., 1., 1.), 1.);
+    }
+}
+
+#[test]
+fn squeezing_the_pedals_never_reduces_brake_torque() {
+    for newtons in [1000., 6500., 9000., 11000., 18000., 55000.] {
+        let load = super::MainLoad { newtons };
+        for speed in [0., 4., 9., 25., 40.] {
+            let mut previous = 0.;
+            for i in 0..=100 {
+                let pedal = f64::from(i) / 100.;
+                let factor = load.factor(speed, pedal, pedal);
+                assert!((0.55..=1.50).contains(&factor));
+                let torque = pedal * factor;
+                assert!(torque >= previous);
+                previous = torque;
+            }
+        }
+    }
+}
+
+#[test]
+fn rolling_authority_is_continuous_symmetric_and_bounded() {
+    let a = Authority::default();
+    for (v, expected) in [(10.0, 0.269), (27.0, 0.242), (34.0, 0.215), (90.0, 0.215)] {
+        assert!((a.coefficient(v) - expected).abs() < 1e-7);
+    }
+    let mut previous = a.hold;
+    for step in 0..=5000 {
+        let v = f64::from(step) / 100.0;
+        let value = a.coefficient(v);
+        assert_eq!(value, a.coefficient(-v));
+        assert!(value <= previous + 1e-9 && value >= a.fast - 1e-9);
+        previous = value;
+    }
+    for fast in [0.0, 0.5, f64::NAN] {
+        assert!(!Authority { fast, ..a }.valid());
+    }
 }

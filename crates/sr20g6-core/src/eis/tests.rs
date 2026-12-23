@@ -123,6 +123,9 @@ fn main() {
         assert!(layout(0, -2, "", true, pilot) == View::Stock);
     }
     assert!(layout(0, 1, "", true, false) == View::Stock);
+    assert_eq!(layout(0, 1, "PFD - PFD", true, false), View::BackupStrip);
+    assert_eq!(layout(0, -1, "PFD - PFD", true, false), View::Stock);
+    assert_eq!(layout(0, 2, "PFD - PFD", false, false), View::Stock);
     assert!(powered(24.0, 0, 0) && !powered(0.0, 0, 0));
     assert!(!powered(28.0, 6, 0) && !powered(28.0, 0, 6) && !powered(f64::NAN, 0, 0));
     assert!(fuel_ink(1.0) == WHITE && fuel_ink(2.0) == YELLOW && fuel_ink(3.0) == RED);
@@ -199,6 +202,137 @@ fn main() {
 }
 
 #[test]
+fn hotter_egt_can_reopen_a_cylinder_without_losing_the_other_peaks() {
+    for hz in [1, 10, 60, 120] {
+        let mut a = Assist::default();
+        let dt = 1. / f64::from(hz);
+        a.arm(&[1300.; 4], 0.8, 12.);
+        for _ in 0..2 * hz {
+            a.sample(&[1290., 1310., 1310., 1310.], 0.78, 11.8, dt);
+        }
+        assert_eq!((a.count, a.first), (1, 0));
+        for _ in 0..2 * hz {
+            a.sample(&[1290., 1300., 1300., 1300.], 0.76, 11.6, dt);
+        }
+        assert_eq!((a.count, a.first, a.last), (4, 0, -1));
+
+        // A hot excursion, interrupted by a return to the old high,
+        // cannot permanently displace the existing peak.
+        for _ in 0..hz {
+            a.sample(&[1500., 1300., 1300., 1300.], 0.75, 11.5, dt);
+        }
+        a.sample(&[1300.; 4], 0.75, 11.5, dt);
+        assert_eq!(a.high[0], 1300.);
+        let at = a.clock + dt;
+        for _ in 0..hz {
+            a.sample(&[1400., 1300., 1300., 1300.], 0.74, 11.4, dt);
+        }
+        assert_eq!((a.count, a.first), (4, 0));
+        // Inside the old peak band. No new evidence in either direction.
+        for _ in 0..hz {
+            a.sample(&[1303., 1300., 1300., 1300.], 0.74, 11.4, dt);
+        }
+        assert_eq!(a.high[0], 1300.);
+        for _ in 0..hz {
+            a.sample(&[1399., 1300., 1300., 1300.], 0.73, 11.3, dt);
+        }
+        assert_eq!(a.high, [1400., 1310., 1310., 1310.]);
+        assert!((a.peak_at[0] - at).abs() < 1e-6);
+        assert_eq!(a.found, [false, true, true, true]);
+        assert_eq!((a.count, a.first, a.last), (3, -1, -1));
+
+        for _ in 0..2 * hz - 1 {
+            a.sample(&[1380., 1300., 1300., 1300.], 0.72, 11.2, dt);
+        }
+        assert_eq!(a.count, 3);
+        a.sample(&[1380., 1300., 1300., 1300.], 0.72, 11.2, dt);
+        assert_eq!((a.count, a.first, a.last), (4, -1, 0));
+        // A deliberate richening through peak preserves the comparison
+        // even while the lever is still leaner than its initial setting.
+        for _ in 0..4 * hz {
+            a.sample(&[1450.; 4], 0.75, 11.5, dt);
+        }
+        assert_eq!((a.count, a.first, a.last), (4, -1, 0));
+        assert_eq!(a.high, [1400., 1310., 1310., 1310.]);
+    }
+}
+
+#[test]
+fn simultaneous_confirmation_and_retraction_recalculates_both_labels() {
+    let mut a = Assist::default();
+    a.arm(&[1300.; 4], 0.9, 12.);
+    for _ in 0..2 {
+        a.sample(&[1290., 1301., 1301., 1301.], 0.8, 11., 1.);
+    }
+    assert_eq!((a.first, a.count), (0, 1));
+    for _ in 0..2 {
+        a.sample(&[1400., 1290., 1301., 1301.], 0.75, 10.5, 1.);
+    }
+    assert_eq!((a.first, a.count), (1, 1));
+    assert_eq!(a.found, [false, true, false, false]);
+    for _ in 0..2 {
+        a.sample(&[1390., 1290., 1290., 1290.], 0.73, 10.3, 1.);
+    }
+    assert_eq!((a.count, a.first, a.last), (4, -1, 0));
+
+    // Reopen a formerly unique Last. A different cylinder can become
+    // Last only after all four have once more qualified.
+    for _ in 0..2 {
+        a.sample(&[1410., 1290., 1290., 1290.], 0.7, 10., 1.);
+    }
+    assert_eq!((a.count, a.first, a.last), (3, -1, -1));
+    a.arm(&[1400.; 4], 0.85, 11.5);
+    assert_eq!(a.count, 0);
+    assert_eq!(a.high, [1400.; 4]);
+}
+
+#[test]
+fn lean_assist_orders_late_confirmations_by_highest_sample_time() {
+    // Peak 1 and 3 tie when requested. Cylinder 2 passes the drop
+    // threshold sooner and is the first provisional indication.
+    for tie in [false, true] {
+        let mut a = Assist::default();
+        a.arm(&[1300.0; 4], 0.8, 12.0);
+        a.sample(
+            &[1350.0, 1310.0, if tie { 1345.0 } else { 1310.0 }, 1310.0],
+            0.78,
+            11.8,
+            1.0,
+        );
+        a.sample(&[1349.0, 1360.0, 1340.0, 1320.0], 0.76, 11.6, 1.0);
+        for _ in 0..2 {
+            a.sample(&[1348.0, 1353.0, 1341.0, 1340.0], 0.74, 11.4, 1.0);
+        }
+        assert_eq!((a.first, a.last, a.count), (1, -1, 1));
+        a.sample(&[1343.0, 1350.0, 1333.0, 1370.0], 0.72, 11.2, 1.0);
+        for _ in 0..2 {
+            a.sample(&[1341.0, 1349.0, 1332.0, 1360.0], 0.7, 11.0, 1.0);
+        }
+        assert_eq!(a.count, 4);
+        assert_eq!((a.first, a.last), (if tie { -1 } else { 0 }, 3));
+    }
+}
+
+#[test]
+fn one_cylinder_cannot_be_first_and_last_on_a_four_cylinder_sweep() {
+    let mut a = Assist::default();
+    a.arm(&[1300.0; 4], 0.8, 12.0);
+    for values in [
+        [1330.0, 1320.0, 1310.0, 1300.0],
+        [1329.0, 1330.0, 1320.0, 1310.0],
+        [1328.0, 1329.0, 1330.0, 1320.0],
+        [1327.0, 1328.0, 1329.0, 1330.0],
+        [1327.0, 1328.0, 1329.0, 1320.0],
+        [1327.0, 1328.0, 1329.0, 1320.0],
+        [1322.0; 4],
+        [1321.0; 4],
+    ] {
+        a.sample(&values, 0.7, 11.5, 1.0);
+    }
+    assert_eq!((a.count, a.first, a.last), (4, 0, 3));
+}
+
+#[test]
 fn lean_assist_waits_for_a_settled_peak() {
     let mut trace = Assist::default();
     let mut temperatures = [1400.0, 1410.0, 1405.0, 1395.0];
@@ -235,12 +369,12 @@ fn lean_assist_waits_for_a_settled_peak() {
     }
     assert!(trace.count == 3 && trace.first == 0 && trace.last == -1);
     // Cylinder 3 peaked when armed and is last to confirm, but cylinder 2
-    // peaked latest: it is the last to peak.
+    // peaked latest. Reconsider the first marker when 3 confirms.
     temperatures[2] -= 7.0;
     for _ in 0..4 {
         trace.sample(&temperatures, 0.76, 9.9, 0.5);
     }
-    assert!(trace.count == 4 && trace.first == 0 && trace.last == 1);
+    assert!(trace.count == 4 && trace.first == 2 && trace.last == 1);
     // Peaks at the same moment cannot be ordered.
     trace.arm(&temperatures, 0.76, 9.9);
     for t in &mut temperatures {

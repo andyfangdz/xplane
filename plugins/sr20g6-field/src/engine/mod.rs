@@ -185,12 +185,13 @@ pub fn release(rt: &mut Runtime) {
     let sim = rt.sim.clone();
     adjust::windmill_update(rt, false);
     adjust::wing_update(rt, false);
-    adjust::intake_air_update(rt, false, 0.0);
+    adjust::intake_air_update(rt, false, 0.0, Default::default());
     study::release_loads(rt);
     electrics::release(rt);
     instruments::schedule_warning(rt, false);
+    instruments::director(rt, false);
     instruments::release(rt);
-    airframe::update(rt, false);
+    airframe::update(rt, false, 0.);
     if on(rt.flight.matched) && matches(rt) {
         rt.engine
             .head
@@ -204,9 +205,18 @@ pub fn release(rt: &mut Runtime) {
     }
     adjust::uncouple(rt);
     adjust::fuel_map_reset(rt);
+    rt.engine.models.cruise_egt = Default::default();
+    rt.engine.models.arrival_egt = Default::default();
+    rt.engine.models.arrival_cht = Default::default();
+    rt.engine.models.ground_egt = Default::default();
+    rt.engine.models.ground_cht = Default::default();
+    rt.engine.models.takeoff_probes = Default::default();
+    rt.engine.models.departure = Default::default();
     adjust::restore(rt);
     rt.flight.active = 0.0;
     rt.flight.park = 0.0;
+    rt.flight.map_rest_s = 0.0;
+    rt.flight.parked_pressure_pa = None;
     rt.flight.effects = Default::default();
 }
 
@@ -244,15 +254,25 @@ pub fn sample(rt: &mut Runtime) -> bool {
     }
     let run = run[0];
     flight.running = f64::from(run);
-    flight.rpm = f64::from(refs.tach.first(sim)) * 9.549296586;
-    // A cold propeller can settle at a tiny signed angular velocity and rock
-    // back a few RPM against compression or in a gust. That is a stopped
-    // engine. Faster reverse rotation is still refused below.
-    if run == 0 && flight.rpm > -30.0 && flight.rpm < 0.01 {
+    let shaft_rpm = f64::from(refs.tach.first(sim)) * 9.549296586;
+    flight.rpm = shaft_rpm;
+    // A stopped engine can rock back on compression at load or shutdown.
+    // In 1.37G a -54 RPM sample took the electrical network offline.
+    // At mixture cutoff the key can still be on BOTH during coast-down.
+    // Reject a live mixture with the key on, the starter, running engines,
+    // aircraft motion and excursions beyond the oil model's threshold.
+    // Preserve actual shaft motion for the maintenance interlock below.
+    let stationary = run == 0
+        && !flight.cranking
+        && refs.on_ground.integer(sim) != 0
+        && refs.groundspeed.scalar(sim).abs() < 0.25;
+    flight.mixture = f64::from(refs.mix.first(sim));
+    let cutoff = matches!(mags[0], 1..=3) && (0.0..0.01).contains(&flight.mixture);
+    let recoil = stationary && (mags[0] == 0 || cutoff) && shaft_rpm > -100.0;
+    if run == 0 && shaft_rpm < 0.01 && (shaft_rpm > -30.0 || recoil) {
         flight.rpm = 0.0;
     }
     flight.lever = f64::from(refs.throttle.first(sim));
-    flight.mixture = f64::from(refs.mix.first(sim));
     flight.map_inhg = f64::from(refs.manifold.first(sim));
     flight.power_pct = f64::from(100.0 * refs.output.first(sim)) / RATED;
     // The handbook's 6 lb per US gallon.
@@ -280,11 +300,10 @@ pub fn sample(rt: &mut Runtime) -> bool {
     for (gal, &mass) in flight.fuel_gal.iter_mut().zip(&masses) {
         *gal = f64::from(mass) * LB_PER_KG / 6.0;
     }
-    flight.park = num(run == 0
-        && !flight.cranking
-        && flight.rpm < 1.0
-        && refs.on_ground.integer(sim) != 0
-        && f64::from(refs.groundspeed.scalar(sim).abs()) < 0.25);
+    flight.park = num(stationary && shaft_rpm.abs() < 1.0);
+    let pressure = &rt.instruments.pressure;
+    flight.parked_pressure_pa =
+        (on(flight.park) && pressure.bound()).then(|| f64::from(pressure.scalar(sim)));
     (flight.rpm
         + flight.lever
         + flight.mixture
@@ -315,16 +334,24 @@ pub fn flight_loop(rt: &mut Runtime) {
         rt.flight.restricted = 0.0;
         rt.flight.bypassed = 0.0;
         rt.flight.warm_intake = WarmIntake::default();
-        eis::reset(rt);
+        if on(rt.flight.matched) {
+            eis::suspend(rt);
+        } else {
+            eis::reset(rt);
+        }
         rt.flight.have_sample = false;
         rt.engine.models.clock.reset();
         release(rt);
         return;
     }
-    // Paused: hold every value and override as it stands, so nothing jumps
-    // on the frame the simulator resumes (audit finding 20). The clock
+    // Paused: release velocity-dependent damping and hold other values
+    // until the simulator resumes (audit finding 20). The clock
     // starts afresh: time that passed in the pause is not a step.
     if rt.refs.paused.integer(&*sim) != 0 {
+        instruments::underspeed::paused(rt);
+        rt.instruments.approach.paused();
+        rt.instruments.departure.cancel();
+        rt.airframe.mains.release(&*sim);
         rt.engine.models.clock.reset();
         return;
     }
@@ -345,7 +372,8 @@ pub fn flight_loop(rt: &mut Runtime) {
         release(rt);
         return;
     }
-    models::before(rt, dt, first);
+    rt.flight.update_map_rest(dt);
+    let cruise = models::before(rt, dt, first);
     if !adjust::linkage(rt, dt) {
         release(rt);
         return;
@@ -355,14 +383,31 @@ pub fn flight_loop(rt: &mut Runtime) {
     }
     adjust::windmill_update(rt, true);
     adjust::wing_update(rt, true);
-    adjust::intake_air_update(rt, on(rt.flight.running), dt);
+    let f = &rt.flight;
+    let ground = power::ground::Ground {
+        on_ground: rt.refs.on_ground.integer(&*sim) != 0,
+        speed_ms: f64::from(rt.refs.groundspeed.scalar(&*sim)),
+        running: on(f.running),
+        cranking: f.cranking,
+        rpm: f.rpm,
+        oil_f: f.oil_f,
+        lever: f.lever,
+        pa: f.pa,
+        oat: sr20g6_core::induction::Induction::intake_oat(f.oat, rt.engine.models.alternate),
+    };
+    adjust::intake_air_update(rt, ground.running, dt, ground.induction());
     instruments::schedule_warning(rt, true);
-    airframe::update(rt, true);
-    let on_ground = rt.refs.on_ground.integer(&*sim) != 0;
+    instruments::director(rt, true);
+    airframe::wheel_load(rt, dt);
+    airframe::update(rt, true, dt);
+    let on_ground = ground.on_ground;
     let pump_failed = rt.refs.pump_fault.integer(&*sim) == 6;
     let oil = &rt.engine.models.oil;
     let (delivery, gallery) = (oil.delivery, oil.gallery);
     let (oil_base, leak) = (rt.engine.models.oil_base_psi, rt.engine.models.leak_qt_h);
+    let gate_factor = models::gate(rt, dt);
+    // Mechanical heat and deposit clearing use the native head
+    // readings. Update the display's thermal history only afterwards.
     let flight = &mut rt.flight;
     flight.active = 1.0;
     flight.have_sample = true;
@@ -397,28 +442,31 @@ pub fn flight_loop(rt: &mut Runtime) {
         },
         dt,
     );
-    let gate_factor = models::gate(rt, dt);
+    models::indications(rt, &cruise, dt);
     let start_fuel = models::start_fuel(rt);
     let held = rt.engine.models.gate.held(running);
     let flight = &mut rt.flight;
     let charge = flight.warm_intake.step(
         running,
         flight.cranking,
-        on_ground,
+        on_ground
+            && flight.engine_transients.prime_s < 0.05
+            && flight.rpm < sr20g6_core::start::WINDMILL_RPM,
         flight.oil_f,
-        flight.gph,
+        // Weak firing cannot replenish the intake after a failed attempt.
+        if held.is_some() { 0. } else { flight.gph },
         flight.fuel_pressure,
         flight.mixture,
         flight.intake_fuel,
         dt,
     ) as f32;
-    if charge > 0.0 && rt.refs.intake.writable(&*sim) {
-        sim.set_vf(rt.refs.intake.handle, 0, &[charge]);
-    }
+    // The clearing reserve and warm film may never both feed a crank.
     if let Some(fuel) = start_fuel
         && rt.refs.intake.writable(&*sim)
     {
         sim.set_vf(rt.refs.intake.handle, 0, &[fuel]);
+    } else if charge > 0.0 && rt.refs.intake.writable(&*sim) {
+        sim.set_vf(rt.refs.intake.handle, 0, &[charge]);
     }
     flight.engine_transients.advance(
         &StartSample {
@@ -449,17 +497,40 @@ pub fn flight_loop(rt: &mut Runtime) {
     } {
         save(rt);
     }
-    let alternate = rt.engine.models.alternate;
-    let flight = &mut rt.flight;
-    let engine = power::deck(
+    let flight = &rt.flight;
+    let mut engine = power::deck(
         running,
         flight.mixture,
         flight.map_inhg,
         flight.rpm,
         flight.pa,
-        sr20g6_core::induction::Induction::intake_oat(flight.oat, alternate),
+        ground.oat,
         &flight.tune,
     );
+    // A normal magneto check changes ignition timing, not the
+    // metering path. Keep the same charge model through the switch.
+    // The airborne path still requires healthy dual ignition.
+    let normal_key =
+        !flight.single_mag || (ground.on_ground && rt.engine.models.faults == Default::default());
+    if normal_key && adjust::charge_allowed(rt) {
+        if !flight.single_mag && cruise.healthy && flight.effects.power_loss == 0. {
+            engine.descent_metering(
+                &ground,
+                flight.map_inhg,
+                flight.mixture,
+                flight.power_pct,
+                &flight.tune,
+            );
+        }
+        engine.ground_metering(
+            rt.engine.intake_air.ground.weight,
+            &ground,
+            flight.map_inhg,
+            flight.mixture,
+            &flight.tune,
+        );
+    }
+    let flight = &mut rt.flight;
     flight.deck_weight = engine.weight;
     flight.deck_pct = 100.0 * engine.shaft_w / RATED;
     flight.deck_gph = engine.gph;
@@ -477,6 +548,7 @@ pub fn flight_loop(rt: &mut Runtime) {
     conflict::publish(rt);
     electrics::step(rt, dt);
     eis::sample_page(rt, dt);
+    instruments::guidance(rt, dt);
     study::step(rt, dt);
 }
 
@@ -496,7 +568,7 @@ fn set_enabled(rt: &mut Runtime, value: f32) {
         rt.flight.warm_intake = WarmIntake::default();
         electrics::clear(rt);
         study::clear(rt);
-        eis::reset(rt);
+        eis::suspend(rt);
         rt.flight.have_sample = false;
         models::clear_stop(rt);
         release(rt);
@@ -545,6 +617,7 @@ fn fields() -> Vec<Field> {
         shown("since_service_h", |rt| rt.flight.condition.inspection_hours),
         shown("oil_qt", |rt| rt.flight.condition.oil_qt),
         shown("fouling", |rt| rt.flight.condition.fouling),
+        shown("deposit_loss", |rt| rt.flight.effects.deposit_loss),
         shown("wear", |rt| rt.flight.condition.wear),
         shown("roughness", |rt| rt.flight.effects.roughness),
         shown("power_loss", |rt| rt.flight.loss),
@@ -633,6 +706,10 @@ fn fields() -> Vec<Field> {
             |rt, v| set_tune(&mut rt.flight.tune.warm_map, v),
         ),
         shown("map_scale", |rt| rt.engine.intake_air.scale),
+        shown("ground_map_scale", |rt| {
+            1. + rt.engine.intake_air.ground.extra
+        }),
+        shown("ground_map_weight", |rt| rt.engine.intake_air.ground.weight),
         shown("oil_supply", |rt| rt.flight.effects.oil_supply),
         shown("starvation", |rt| rt.flight.effects.starvation),
         shown("governor_failure", |rt| rt.flight.governor_failure),
@@ -640,6 +717,8 @@ fn fields() -> Vec<Field> {
         shown("fuel_psi", |rt| rt.flight.fuel_pressure),
         shown("intake_fuel", |rt| rt.flight.intake_fuel),
         shown("warm_charge", |rt| rt.flight.warm_intake.delivered),
+        shown("warm_film", |rt| rt.flight.warm_intake.film),
+        shown("wet_reserve", |rt| num(rt.engine.models.gate.wet_reserve)),
         shown("prime_s", |rt| rt.flight.engine_transients.prime_s),
         shown("crank_s", |rt| rt.flight.engine_transients.crank_s),
         shown("starter_cooldown_s", |rt| {
@@ -663,6 +742,8 @@ fn fields() -> Vec<Field> {
         shown("start_caught", |rt| num(rt.engine.models.gate.caught)),
         shown("start_quality", |rt| rt.engine.models.gate.quality),
         shown("start_factor", |rt| rt.engine.models.gate.factor),
+        shown("start_weak_peak", |rt| rt.engine.models.weak_peak),
+        shown("start_weak_s", |rt| rt.engine.models.weak_s),
         shown("start_charge_s", |rt| rt.engine.models.gate.charge_s),
         shown("flooded", |rt| num(rt.engine.models.gate.flooded)),
         shown("underprimed", |rt| num(rt.engine.models.gate.short)),
@@ -671,6 +752,17 @@ fn fields() -> Vec<Field> {
         shown("starved", |rt| num(rt.engine.models.feed.starved)),
         shown("feed_loss", |rt| rt.engine.models.feed_loss),
         shown("ignition_loss", |rt| rt.engine.models.ignition.power_loss),
+        shown("egt_ground_weight", |rt| {
+            rt.engine.models.ground_egt.weight()
+        }),
+        shown("egt_cruise_weight", |rt| {
+            rt.engine.models.cruise_egt.weight()
+        }),
+        shown("egt_climb_weight", |rt| rt.engine.models.departure.weight()),
+        shown("cht_climb_lag_f", |rt| rt.engine.models.departure.lag()),
+        shown("egt_arrival_weight", |rt| {
+            rt.engine.models.arrival_egt.weight()
+        }),
         shown("egt1_f", |rt| rt.flight.egt_f[0]),
         shown("egt2_f", |rt| rt.flight.egt_f[1]),
         shown("egt3_f", |rt| rt.flight.egt_f[2]),
@@ -733,8 +825,262 @@ fn fields() -> Vec<Field> {
         shown("warning_alpha_deg", |rt| rt.instruments.threshold),
         shown("eis_selected", |rt| rt.eis.selected),
         shown("eis_registered", |rt| rt.eis.registered),
+        shown("eis_failed_inputs", |rt| f64::from(rt.eis.failed_inputs())),
+        shown("eis_map_rests", |rt| rt.flight.map_rests),
+        shown("eis_map_inhg", |rt| {
+            let e = &rt.eis;
+            let map = rt.flight.indicated_map_inhg();
+            if e.registered > 0.0 && map.is_finite() && !e.bad_gea && !e.bad_map {
+                map
+            } else {
+                -1.0
+            }
+        }),
+        shown("eis_oil_psi", |rt| {
+            let e = &rt.eis;
+            if e.registered > 0.0 && e.oil_psi.is_finite() && !e.bad_gea && !e.bad_oil_p {
+                e.oil_psi
+            } else {
+                -1.0
+            }
+        }),
         shown("eis_startup_stage", |rt| rt.eis.startup_stage),
+        shown("eis_backup_pfd", |rt| f64::from(rt.eis.submenu[0] as u8)),
+        shown("eis_backup_mfd", |rt| f64::from(rt.eis.submenu[1] as u8)),
+        shown("eis_power_pct", |rt| {
+            if rt.eis.registered > 0.0
+                && rt.eis.power_available()
+                && rt.flight.power_pct.is_finite()
+            {
+                rt.eis
+                    .power_value(rt.flight.power_pct, rt.eis.bad_oat)
+                    .max(0.)
+            } else {
+                -1.0
+            }
+        }),
+        shown("eis_power_estimated", |rt| {
+            f64::from(
+                rt.eis.registered > 0.0
+                    && rt.eis.power_available()
+                    && !rt.eis.bad_oat
+                    && !rt.eis.bad_flow
+                    && rt.flight.power_pct.is_finite()
+                    && rt.eis.power.value().is_some(),
+            )
+        }),
+        shown("eis_used_gal", |rt| rt.eis.stats.used.max(-1.0)),
+        shown("eis_remaining_gal", |rt| rt.eis.stats.remaining.max(-1.0)),
+        shown("eis_dest_gal", |rt| {
+            let v = rt
+                .eis
+                .stats
+                .destination(rt.eis.forecast.hours, rt.flight.gph);
+            if v.is_finite() { v } else { -9999.0 }
+        }),
         shown("gps_sources", |rt| rt.eis.gps_sources),
+        shown("gps_solution", |rt| rt.eis.gps_solution),
+        shown("gps_integrity_s", |rt| rt.eis.gps_recovery),
+        shown("gps_reversions", |rt| {
+            f64::from(rt.instruments.navigation.count)
+        }),
+        shown("gps_revert_blocked", |rt| {
+            f64::from(rt.instruments.navigation.blocked)
+        }),
+        shown("gps_flash_s", |rt| rt.instruments.navigation.flash),
+        shown("ils_tracking", |rt| {
+            f64::from(rt.instruments.approach.tracking())
+        }),
+        shown("ils_loc_retained", |rt| {
+            f64::from(rt.instruments.approach.retained)
+        }),
+        shown("ils_arms", |rt| f64::from(rt.instruments.approach.arms)),
+        shown("ils_blocked", |rt| {
+            f64::from(rt.instruments.approach.blocked)
+        }),
+        shown("ils_loc_flash_s", |rt| rt.instruments.approach.loc_flash),
+        shown("ils_gs_flash_s", |rt| rt.instruments.approach.gs_flash),
+        shown("afcs_reference_initial", |rt| {
+            f64::from(rt.instruments.references.initial)
+        }),
+        shown("afcs_reference_readback", |rt| {
+            f64::from(rt.instruments.references.readback)
+        }),
+        shown("afcs_reference_inputs", |rt| {
+            f64::from(rt.instruments.references.inputs)
+        }),
+        shown("afcs_reference_state", |rt| {
+            f64::from(rt.instruments.references.last)
+        }),
+        shown("afcs_reference_limits", |rt| {
+            f64::from(rt.instruments.references.corrected)
+        }),
+        shown("afcs_to_flc", |rt| {
+            f64::from(rt.instruments.departure.armed())
+        }),
+        shown("afcs_to_requests", |rt| {
+            f64::from(rt.instruments.departure.requests)
+        }),
+        shown("afcs_to_aborted", |rt| {
+            f64::from(rt.instruments.departure.aborted)
+        }),
+        shown("afcs_to_agl_ft", |rt| {
+            f64::from(rt.instruments.departure.agl_ft)
+        }),
+        shown("afcs_to_kias", |rt| {
+            f64::from(rt.instruments.departure.kias)
+        }),
+        shown("afcs_to_hdg", |rt| {
+            f64::from(rt.instruments.departure.heading())
+        }),
+        shown("afcs_to_hdg_requests", |rt| {
+            f64::from(rt.instruments.departure.heading_requests)
+        }),
+        shown("afcs_to_hdg_aborted", |rt| {
+            f64::from(rt.instruments.departure.heading_aborted)
+        }),
+        shown("afcs_to_hdg_agl_ft", |rt| {
+            f64::from(rt.instruments.departure.heading_agl_ft)
+        }),
+        shown("afcs_empty_nav", |rt| {
+            f64::from(rt.instruments.departure.empty_nav)
+        }),
+        shown("afcs_to_nav", |rt| {
+            f64::from(rt.instruments.departure.lateral())
+        }),
+        shown("afcs_to_nav_requests", |rt| {
+            f64::from(rt.instruments.departure.nav_requests)
+        }),
+        shown("afcs_to_nav_aborted", |rt| {
+            f64::from(rt.instruments.departure.nav_aborted)
+        }),
+        shown("afcs_to_nav_invalid", |rt| {
+            f64::from(rt.instruments.departure.invalid)
+        }),
+        shown("afcs_to_nav_agl_ft", |rt| {
+            f64::from(rt.instruments.departure.nav_agl_ft)
+        }),
+        shown("afcs_level", |rt| f64::from(rt.instruments.level.active())),
+        shown("afcs_level_roll", |rt| {
+            f64::from(rt.instruments.level.roll_active())
+        }),
+        shown("afcs_level_pitch", |rt| {
+            f64::from(rt.instruments.level.pitch_active())
+        }),
+        shown("afcs_level_vs", |rt| {
+            f64::from(rt.instruments.level.transfers)
+        }),
+        shown("afcs_level_entries", |rt| {
+            f64::from(rt.instruments.level.activations)
+        }),
+        shown("afcs_level_blocked", |rt| {
+            f64::from(rt.instruments.level.blocked)
+        }),
+        shown("afcs_usp", |rt| {
+            f64::from(rt.instruments.protection.state())
+        }),
+        shown("afcs_usp_kias", |rt| {
+            rt.instruments.protection.guidance.map_or(0., |g| g.kias)
+        }),
+        shown("afcs_usp_pitch", |rt| {
+            rt.instruments.protection.guidance.map_or(0., |g| g.pitch)
+        }),
+        shown("afcs_usp_events", |rt| {
+            f64::from(rt.instruments.protection.events)
+        }),
+        shown("afcs_usp_conflicts", |rt| {
+            f64::from(rt.instruments.protection.conflicts)
+        }),
+        shown("afcs_usp_repeats", |rt| {
+            f64::from(rt.instruments.protection.repeats)
+        }),
+        shown("afcs_minspd", |rt| {
+            f64::from(rt.instruments.minimum.cue.visible as u8)
+        }),
+        shown("afcs_minspd_kias", |rt| {
+            rt.instruments.minimum.cue.limits.map_or(0.0, |v| v.minimum)
+        }),
+        shown("afcs_airspeed_kias", |rt| {
+            rt.instruments.minimum.cue.limits.map_or(0.0, |v| v.callout)
+        }),
+        shown("afcs_airspeed_calls", |rt| {
+            f64::from(rt.instruments.minimum.calls)
+        }),
+        shown("afcs_airspeed_submitted", |rt| {
+            f64::from(rt.instruments.minimum.submitted)
+        }),
+        shown("afcs_lateral_time_s", |rt| {
+            rt.instruments.lateral.watch.seconds()
+        }),
+        shown("esp_roll_left_deg", |rt| {
+            f64::from(rt.instruments.bank_scale.limits()[0])
+        }),
+        shown("esp_roll_right_deg", |rt| {
+            f64::from(rt.instruments.bank_scale.limits()[1])
+        }),
+        shown("afcs_pft_state", |rt| {
+            rt.instruments.preflight.test.phase as u8 as f64
+        }),
+        shown("afcs_pft_age", |rt| rt.instruments.preflight.test.age),
+        shown("afcs_pft_passes", |rt| {
+            f64::from(rt.instruments.preflight.test.passes)
+        }),
+        shown("afcs_pft_failures", |rt| {
+            f64::from(rt.instruments.preflight.test.failures)
+        }),
+        shown("afcs_pft_inhibits", |rt| {
+            f64::from(rt.instruments.preflight.inhibits)
+        }),
+        shown("afcs_pft_alerts", |rt| {
+            f64::from(rt.instruments.preflight.alerts)
+        }),
+        shown("afcs_pft_played", |rt| {
+            f64::from(rt.instruments.preflight.played)
+        }),
+        shown("afcs_mistrim", |rt| {
+            f64::from(rt.instruments.disconnect.mistrim)
+        }),
+        shown("afcs_faults", |rt| {
+            f64::from(rt.instruments.disconnect.faults)
+        }),
+        shown("afcs_releases", |rt| {
+            f64::from(instruments::disconnect::releases(rt))
+        }),
+        shown("afcs_release_blocked", |rt| {
+            f64::from(instruments::disconnect::blocked(rt))
+        }),
+        shown("ap_disc_cause", |rt| {
+            f64::from(rt.instruments.disconnect.monitor.cause)
+        }),
+        shown("ap_disc_age_s", |rt| rt.instruments.disconnect.monitor.age),
+        shown("ap_disc_events", |rt| {
+            f64::from(rt.instruments.disconnect.monitor.events)
+        }),
+        shown("ap_disc_ack", |rt| {
+            f64::from(rt.instruments.disconnect.monitor.acknowledged)
+        }),
+        shown("ap_disc_pulses", |rt| {
+            f64::from(rt.instruments.disconnect.pulses)
+        }),
+        shown("ap_disc_played", |rt| {
+            f64::from(rt.instruments.disconnect.played)
+        }),
+        shown("adc_source", |rt| {
+            (rt.eis.sensors.selected[0].adc + 1) as f64
+        }),
+        shown("ahrs_source", |rt| {
+            (rt.eis.sensors.selected[0].ahrs + 1) as f64
+        }),
+        shown("adc_source_mfd", |rt| {
+            (rt.eis.sensors.selected[1].adc + 1) as f64
+        }),
+        shown("ahrs_source_mfd", |rt| {
+            (rt.eis.sensors.selected[1].ahrs + 1) as f64
+        }),
+        shown("ahrs_auto", |rt| f64::from(rt.eis.sensors.transfers)),
+        shown("sensor_compare", |rt| {
+            f64::from(rt.eis.sensors.comparison.mask())
+        }),
         shown("fuel_range_nm", |rt| rt.eis.fuel_range_nm),
         shown("fuel_economy", |rt| rt.eis.fuel_economy),
         shown("fuel_endurance_hr", |rt| rt.eis.fuel_endurance_hr),
@@ -743,7 +1089,26 @@ fn fields() -> Vec<Field> {
         shown("eis_full_draws", |rt| rt.eis.full_draws),
         shown("eis_compact_draws", |rt| rt.eis.compact_draws),
         shown("eis_assist", |rt| rt.eis.assist_on),
+        shown("eis_peak_count", |rt| f64::from(rt.eis.assist.count)),
+        shown("eis_first_peak", |rt| f64::from(rt.eis.assist.first + 1)),
+        shown("eis_last_peak", |rt| f64::from(rt.eis.assist.last + 1)),
         shown("eis_fuel_stage", |rt| rt.eis.fuel_stage),
+        shown("eis_fuel_initial_gal", |rt| {
+            let m = &rt.eis.editor;
+            if m.stage > 0 && !rt.eis.bad_flow {
+                m.proposed
+            } else {
+                -1.0
+            }
+        }),
+        shown("eis_fuel_added_gal", |rt| {
+            let m = &rt.eis.editor;
+            if m.stage == 1 {
+                m.proposed - m.prior_fuel
+            } else {
+                0.0
+            }
+        }),
         shown("eis_declutter", |rt| rt.eis.declutter_on),
         shown("wb_field", |rt| rt.eis.wb_field),
         shown("wb_zoom", |rt| rt.eis.wb_zoom),
@@ -753,6 +1118,18 @@ fn fields() -> Vec<Field> {
         shown("wb_current_lb", |rt| rt.eis.wb_current),
         shown("wb_estimated", |rt| rt.eis.wb_estimated),
         shown("wb_reserve_gal", |rt| rt.eis.wb_reserve),
+        shown("wb_reserve_lb", |rt| {
+            rt.eis.wb_reserve * sr20g6_core::wb::FUEL_LB_PER_GAL
+        }),
+        shown("wb_taxi_lb", |rt| rt.eis.wb_taxi),
+        shown("wb_mac_pct", |rt| {
+            let station = rt.eis.sheet_result.current.fs;
+            if rt.eis.editor.stage == 2 && station.is_finite() {
+                sr20g6_core::wb::percent_mac(station)
+            } else {
+                -1.0
+            }
+        }),
         shown("wb_ete_hr", |rt| rt.eis.wb_ete),
         shown("wb_landing_fuel_lb", |rt| rt.eis.wb_landing_fuel),
         shown("wb_excess_lb", |rt| rt.eis.wb_excess),
@@ -821,7 +1198,11 @@ pub fn start(
     if !rt.instruments.available {
         sim.log("[SR20 G6] Native airspeed calibration retained.\n");
     }
-    sim.log("[SR20 G6] Field Edition 1.27 loaded\n");
+    sim.log(&format!(
+        "[SR20 G6] Field Edition {}.{:02} loaded\n",
+        VERSION / 100,
+        VERSION % 100
+    ));
     true
 }
 
@@ -876,6 +1257,7 @@ pub fn message(rt: &mut Runtime, message: Message) {
         rt.eis.startup = Default::default();
         rt.flight.have_sample = false;
         airframe::reset(rt);
+        rt.flight.map_rests = 0.0;
         release(rt);
         save(rt);
         rt.flight.matched = 0.0;

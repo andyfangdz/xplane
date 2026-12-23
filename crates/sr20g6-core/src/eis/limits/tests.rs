@@ -33,7 +33,10 @@ fn powerplant() {
         oil_pressure(95.1, 700.0) == Band::Yellow && oil_pressure(115.0, 2200.0) == Band::Yellow
     );
     assert!(oil_pressure(115.1, 2200.0) == Band::Red);
-    assert!(oil_pressure(30.0, UNAVAILABLE) == Band::Invalid);
+    assert_eq!(oil_pressure(24.9, UNAVAILABLE), Band::Red);
+    assert_eq!(oil_pressure(30.0, UNAVAILABLE), Band::White);
+    assert_eq!(oil_pressure(54.9, -1.0), Band::White);
+    assert_eq!(oil_pressure(115.1, UNAVAILABLE), Band::Red);
     assert!(oil_pressure(80.0, UNAVAILABLE) == Band::Green);
     assert!(cht(UNAVAILABLE) == Band::Invalid && egt(UNAVAILABLE) == Band::Invalid);
     assert!(manifold(UNAVAILABLE) == Band::Invalid && power(UNAVAILABLE) == Band::Invalid);

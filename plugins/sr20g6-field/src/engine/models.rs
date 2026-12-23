@@ -7,12 +7,13 @@ use super::on;
 use crate::{runtime::Runtime, sim::Ref};
 use sr20g6_core::{
     clock::SimClock,
+    eis::{arrival, climb, exhaust, ground},
     fuel_feed::{FeedSample, FuelFeed},
     ignition::{self, Faults, IgnitionEffects, Temperatures},
     induction::{Induction, InductionSample, RESTRICTED},
     num::{clamp, max},
-    oil::{OilSample, OilSystem},
-    start::{GateSample, PORT_FUEL, StartGate},
+    oil::{OilSample, OilSystem, cold_pressure},
+    start::{GateSample, StartGate},
 };
 
 /// The models' state through one flight, and the faults a trainer selects.
@@ -38,12 +39,29 @@ pub struct Models {
     pub knob_retry_s: f64,
     /// The start in progress.
     pub gate: StartGate,
+    /// Peak permitted fraction of normal power while the gate held
+    /// this attempt to weak firing. Sample on the flight loop so that
+    /// separate queries cannot combine two different ignition states.
+    pub weak_peak: f64,
+    /// Seconds of observed weak firing on the current or last attempt.
+    pub weak_s: f64,
     /// Seconds left in which a start is the simulator's automatic one.
     pub automatic_s: f64,
     /// Magneto and plug state on the key's present position.
     pub ignition: IgnitionEffects,
     /// Exhaust and head temperature offsets from the plugs.
     pub plugs: Temperatures,
+    /// Cruise-only EGT response on the Field displays.
+    pub cruise_egt: exhaust::Display,
+    /// Heat retained across the cruise boundary and into the ground roll.
+    pub arrival_egt: arrival::Display,
+    pub arrival_cht: arrival::Cooling,
+    /// Thermal history of each ground EGT indication.
+    pub ground_egt: ground::Thermal,
+    pub ground_cht: ground::HeadLag,
+    pub takeoff_probes: ground::Takeoff,
+    /// Transient heat following a witnessed takeoff roll.
+    pub departure: climb::Departure,
     /// Feed from the selected tank.
     pub feed: FuelFeed,
     /// Power lost to the feed this step.
@@ -91,9 +109,18 @@ impl Default for Models {
             air_knob: Ref::new("laminar/sr22/alt_air_pull"),
             knob_retry_s: 0.0,
             gate: StartGate::default(),
+            weak_peak: 0.,
+            weak_s: 0.,
             automatic_s: 0.0,
             ignition: IgnitionEffects::default(),
             plugs: Temperatures::default(),
+            cruise_egt: exhaust::Display::default(),
+            arrival_egt: arrival::Display::default(),
+            arrival_cht: arrival::Cooling::default(),
+            ground_egt: ground::Thermal::default(),
+            ground_cht: ground::HeadLag::default(),
+            takeoff_probes: ground::Takeoff::default(),
+            departure: climb::Departure::default(),
             feed: FuelFeed::default(),
             feed_loss: 0.0,
             faults: Faults::default(),
@@ -178,7 +205,7 @@ pub fn clock_step(rt: &mut Runtime) -> Option<f64> {
 
 /// After the sample, before the linkage: indications the models change and
 /// the induction opening the linkage applies.
-pub fn before(rt: &mut Runtime, dt: f64, first: bool) {
+pub fn before(rt: &mut Runtime, dt: f64, first: bool) -> exhaust::Cruise {
     let sim = rt.sim.clone();
     let sim = &*sim;
     // The key is an array dataref: a scalar read returns 0 in the simulator.
@@ -231,12 +258,76 @@ pub fn before(rt: &mut Runtime, dt: f64, first: bool) {
     } else {
         IgnitionEffects::default()
     };
+    // The custom displays and ASSIST share the same temperatures. Keep
+    // the native engine datarefs unchanged. Apply all ignition offsets
+    // downstream of this estimate, including during fault transitions.
+    let cruise = exhaust::Cruise {
+        running,
+        healthy: !first
+            && key == ignition::key::BOTH
+            && flight.loss <= 0.001
+            && m.ignition.power_loss == 0.0
+            && m.feed_loss == 0.0
+            && m.induction.blockage == 0.0,
+        rpm: flight.rpm,
+        shaft_pct: flight.power_pct,
+        map: flight.map_inhg,
+        gph: flight.gph,
+        pa_ft: flight.pa,
+        oat_c: flight.oat,
+        ias: flight.ias,
+        fpm: flight.fpm,
+        flaps_pct: flight.flaps,
+        oil_f: flight.oil_f,
+    };
     m.plugs.step(key, &m.faults, running, dt);
+    flight.oil_f += m.oil.temp_rise_f;
+    cruise
+}
+
+/// Use the start gate's decision on this frame. A weak pulse should not
+/// spend the stored heat or reset the time since the last real cutoff.
+pub fn indications(rt: &mut Runtime, cruise: &exhaust::Cruise, dt: f64) {
+    let sim = &*rt.sim;
+    let m = &mut rt.engine.models;
+    let flight = &mut rt.flight;
+    let running = on(flight.running);
+    let weak = m.gate.held(running).is_some();
+    let floor = sr20g6_core::start::NO_FIRE;
+    let mut ground = ground::Ground {
+        on_ground: rt.refs.on_ground.integer(sim) != 0,
+        speed_ms: f64::from(rt.refs.groundspeed.scalar(sim)),
+        running: running && !weak,
+        lever: flight.lever,
+        oat_c: flight.oat,
+        weak_fire: if weak {
+            (m.gate.factor - floor) / (1. - floor)
+        } else {
+            0.
+        },
+        rpm: flight.rpm,
+        mixture: flight.mixture,
+        heads: flight.cht_f,
+    };
+    flight.cht_f = m.ground_cht.indicate(&ground, flight.map_inhg, dt);
+    ground.heads = flight.cht_f;
+    flight.cht_f = m.arrival_cht.indicate(cruise, &ground, flight.lever, dt);
+    ground.heads = flight.cht_f;
+    let raw = flight.egt_f;
+    let airborne = m.cruise_egt.indicate(cruise, raw, dt);
+    let ordinary = m.ground_egt.update(&ground, airborne, dt);
+    let (ordinary, heads) = m
+        .takeoff_probes
+        .indicate(&ground, cruise.healthy, raw, ordinary, dt);
+    ground.heads = heads;
+    let approach = m
+        .arrival_egt
+        .indicate(cruise, &ground, flight.lever, raw, ordinary, dt);
+    (flight.egt_f, flight.cht_f) = m.departure.indicate(cruise, &ground, raw, approach, dt);
     for n in 0..4 {
         flight.egt_f[n] += m.plugs.egt_f[n];
         flight.cht_f[n] += m.plugs.cht_f[n];
     }
-    flight.oil_f += m.oil.temp_rise_f;
 }
 
 /// The simulator's commands that start the engine for the pilot.
@@ -262,7 +353,15 @@ pub fn gate(rt: &mut Runtime, dt: f64) -> f64 {
             }
         }
     }
+    if sample.cranking && !rt.flight.engine_transients.was_cranking {
+        m.weak_peak = 0.;
+        m.weak_s = 0.;
+    }
     let factor = m.gate.step(&sample, dt);
+    if m.gate.held(sample.running).is_some() && dt > 0. && dt <= 1. {
+        m.weak_peak = m.weak_peak.max(factor);
+        m.weak_s += dt;
+    }
     if m.gate.dies(&sample) {
         m.stop_s = 3.0;
     } else if sample.cranking || sample.rpm < 60.0 {
@@ -289,16 +388,17 @@ fn gate_sample(rt: &Runtime) -> GateSample {
 
 /// The intake fuel to give the simulator during a start. A cleared engine
 /// can fire on the crank although the simulator's intake has run dry
-/// (`StartGate::clearing_fires`), and one that fires weakly has none left
+/// (`StartGate::clearing_charge`), and one that fires weakly has none left
 /// once the starter lets go (`StartGate::dies`).
-pub fn start_fuel(rt: &Runtime) -> Option<f32> {
-    let gate = &rt.engine.models.gate;
+pub fn start_fuel(rt: &mut Runtime) -> Option<f32> {
     let sample = gate_sample(rt);
+    let gate = &mut rt.engine.models.gate;
     if gate.dies(&sample) {
         return Some(0.0);
     }
-    let fires = gate.clearing_fires(&sample);
-    (fires && rt.flight.intake_fuel < 0.05).then_some(PORT_FUEL as f32)
+    let fuel = gate.clearing_charge(&sample)?;
+    ((0.0..0.05).contains(&rt.flight.intake_fuel) && rt.refs.on_ground.integer(&*rt.sim) == 1)
+        .then_some(fuel as f32)
 }
 
 /// The selected tank's contents, NaN with no tank selected.
@@ -355,7 +455,8 @@ pub fn after(rt: &mut Runtime, dt: f64, pump_failed: bool, gate_factor: f64) {
         m.oil_base_psi = flight.oil_pressure;
     }
     let supply = flight.effects.oil_supply;
-    m.oil_psi = m.oil.pressure(m.oil_base_psi, supply);
+    let psi = cold_pressure(m.oil_base_psi, flight.rpm, flight.oil_f);
+    m.oil_psi = m.oil.pressure(psi, supply);
     m.oil_factor = supply * m.oil.gallery;
     m.feed_loss = m.feed.step(
         &FeedSample {
@@ -373,7 +474,12 @@ pub fn after(rt: &mut Runtime, dt: f64, pump_failed: bool, gate_factor: f64) {
         (m.feed_loss, clamp(m.feed.surge * 1.5, 0.0, 1.0)),
         (1.0 - clamp(gate_factor, 0.0, 1.0), 0.0),
     ] {
-        e.power_loss = combine(e.power_loss, loss);
+        // Preserve the exact loss when the next system adds nothing.
+        // The fuel model checks whether deposits and normal timing
+        // account for all of it before allowing charge-based metering.
+        if loss > 0.0 {
+            e.power_loss = combine(e.power_loss, loss);
+        }
         e.roughness = max(e.roughness, rough);
     }
     if !(m.oil.seized || m.stop_s > 0.0) {

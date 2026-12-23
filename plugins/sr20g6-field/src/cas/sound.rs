@@ -40,3 +40,34 @@ pub fn double_chime() -> Vec<u8> {
     }
     out
 }
+
+/// One finite group for a completed or failed preflight check. Use the
+/// same synthesized pitch as a disconnect without starting a repeating alert.
+pub fn preflight_alert() -> Vec<u8> {
+    let pulse = disconnect_pulse();
+    let mut pcm = Vec::with_capacity(HZ as usize * 2);
+    for i in 0..3 {
+        if i > 0 {
+            pcm.resize(pcm.len() + 2 * (HZ as usize / 14), 0);
+        }
+        pcm.extend_from_slice(&pulse);
+    }
+    pcm
+}
+
+/// Short, original AP warning pulse. X-Plane supplies the initial disconnect
+/// sound. This continues only an unacknowledged automatic disconnect. Keep
+/// the tail brief so releasing the alert never leaves a long sound playing.
+pub fn disconnect_pulse() -> Vec<u8> {
+    let hz = f64::from(HZ);
+    let length = 0.16;
+    let mut pcm = Vec::with_capacity(2 * (hz * length) as usize);
+    for i in 0..(hz * length) as usize {
+        let t = i as f64 / hz;
+        let env = (t / 0.006).min((length - t) / 0.012).min(1.0);
+        let phase = std::f64::consts::TAU * 880.0 * t;
+        let v = env * (0.24 * phase.sin() + 0.06 * (phase * 2.0).sin());
+        pcm.extend_from_slice(&((v * f64::from(i16::MAX)) as i16).to_le_bytes());
+    }
+    pcm
+}

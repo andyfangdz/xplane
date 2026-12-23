@@ -172,8 +172,8 @@ fn a_flooded_engine_fires_weakly_until_cleared() {
 }
 
 #[test]
-fn a_cleared_charge_lets_the_stopped_engine_fire() {
-    let gate = StartGate::default();
+fn a_cleared_charge_lets_the_stopped_engine_fire_once() {
+    let mut gate = StartGate::default();
     let mut s = GateSample {
         running: false,
         cranking: true,
@@ -184,24 +184,95 @@ fn a_cleared_charge_lets_the_stopped_engine_fire() {
         lever: 0.5,
         gph: 0.0,
     };
-    // Still flooded, or dry: nothing to fire on.
-    assert!(!gate.clearing_fires(&s));
-    s.prime_s = 0.5;
-    assert!(!gate.clearing_fires(&s));
-    // Blown down into the window during the clearing crank: it fires.
-    s.prime_s = 4.0;
-    assert!(gate.clearing_fires(&s));
-    // Not while the mixture is in, not without the starter, not once caught.
-    assert!(!gate.clearing_fires(&GateSample { mixture: 1.0, ..s }));
-    assert!(!gate.clearing_fires(&GateSample {
-        cranking: false,
-        ..s
-    }));
-    let caught = StartGate {
+    gate.step(&s, 0.05);
+    assert!(gate.wet_reserve && gate.clearing_charge(&s).is_none());
+    let mut dry = gate;
+    dry.step(&GateSample { prime_s: 0.5, ..s }, 0.05);
+    assert!(!dry.wet_reserve);
+    s.prime_s = 4.;
+    gate.step(&s, 0.05);
+    for invalid in [
+        GateSample { mixture: 1., ..s },
+        GateSample {
+            cranking: false,
+            ..s
+        },
+        GateSample { rpm: 600., ..s },
+        GateSample { running: true, ..s },
+    ] {
+        assert_eq!(gate.clearing_charge(&invalid), None);
+    }
+    let mut caught = StartGate {
         caught: true,
         ..gate
     };
-    assert!(!caught.clearing_fires(&s));
+    assert!(caught.clearing_charge(&s).is_none());
+    assert_eq!(gate.clearing_charge(&s), Some(super::PORT_FUEL));
+    gate.step(&s, 0.05);
+    assert_eq!(gate.clearing_charge(&s), None);
+    assert_eq!(dry.clearing_charge(&s), None);
+}
+
+#[test]
+fn residual_richness_cannot_refill_a_cleared_port() {
+    for oil_f in [45., 83., 168.] {
+        let mut gate = StartGate::default();
+        let mut s = GateSample {
+            running: false,
+            cranking: true,
+            rpm: 160.,
+            prime_s: most_prime(oil_f) + 2.,
+            oil_f,
+            mixture: 0.,
+            lever: 0.05,
+            gph: 0.,
+        };
+        gate.step(&s, 1. / 60.);
+        assert!(gate.wet_reserve && gate.clearing_charge(&s).is_none());
+        // Still slightly rich, but now above the firing threshold.
+        // Several consecutive frames can be inside this range.
+        s.prime_s = most_prime(oil_f) + 0.09;
+        gate.step(&s, 1. / 60.);
+        assert!(gate.flooded && gate.quality > 0.95);
+        assert!(gate.clearing_charge(&s).is_some());
+        let mut never_flooded = StartGate::default();
+        for _ in 0..9 {
+            s.prime_s -= 0.006;
+            gate.step(&s, 1. / 60.);
+            assert_eq!(gate.clearing_charge(&s), None);
+            never_flooded.step(&s, 1. / 60.);
+            assert_eq!(never_flooded.clearing_charge(&s), None);
+        }
+    }
+}
+
+#[test]
+fn zero_prime_quality_never_creates_hot_fuel() {
+    let mut gate = StartGate::default();
+    let mut s = GateSample {
+        running: false,
+        cranking: true,
+        rpm: 130.,
+        prime_s: 0.,
+        oil_f: 165.,
+        mixture: 0.,
+        lever: 0.05,
+        gph: 0.,
+    };
+    for _ in 0..180 {
+        gate.step(&s, 1. / 60.);
+        assert_eq!(gate.quality, 1.);
+        assert_eq!(gate.clearing_charge(&s), None);
+    }
+    s.prime_s = 8.;
+    gate.step(&s, 0.05);
+    assert!(gate.wet_reserve);
+    s.prime_s = 2.5;
+    gate.step(&s, 0.05);
+    let cleared = gate.clearing_charge(&s).unwrap();
+    assert!(cleared > 0. && cleared < super::PORT_FUEL);
+    gate.step(&s, 0.05);
+    assert_eq!(gate.clearing_charge(&s), None);
 }
 
 #[test]

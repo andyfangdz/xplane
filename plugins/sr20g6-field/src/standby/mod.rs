@@ -4,10 +4,11 @@
 //! module feeds it the module's own power (STDBY ATTD A or B through the
 //! electrical network), its own airspeed and the ground state, and holds the
 //! simulator's standby attitude, altimeter and airspeed failures while it
-//! shows nothing. It reads nothing from the Garmin air data or attitude
-//! units, so their failures never reach it. The barometric setting follows
-//! the Garmin setting until the pilot turns it (eis logic), as the POH
-//! describes on 7-20.
+//! shows nothing. The optional heading and automatic barometer sync depend
+//! on the Garmin installation. Attitude and pressure indications do not.
+mod glass;
+pub mod knob;
+pub mod screen;
 use crate::{
     board::Board,
     commands::{Action, Commands},
@@ -19,7 +20,7 @@ use crate::{
 use sr20g6_core::md302::{self, Md302, Mode};
 
 /// The module's commands, by position in [`Action::Standby`].
-pub const COMMANDS: [(&str, &str); 3] = [
+pub const COMMANDS: [(&str, &str); 6] = [
     (
         "standby_fail",
         "SR20 fail or restore the MD302 standby module",
@@ -32,6 +33,9 @@ pub const COMMANDS: [(&str, &str); 3] = [
         "standby_power_off",
         "SR20 MD302: switch off while on its battery",
     ),
+    ("standby_right", "SR20 MD302: one clockwise detent"),
+    ("standby_left", "SR20 MD302: one anticlockwise detent"),
+    ("standby_push", "SR20 MD302: push, hold for options"),
 ];
 
 /// The standby module and the simulator items that follow it.
@@ -45,6 +49,9 @@ pub struct State {
     pub faults: [Slave; 3],
     /// The module's own indicated airspeed.
     pub airspeed: Ref,
+    /// Controls and the independently powered screen.
+    pub knob: knob::Knob,
+    pub glass: glass::Glass,
 }
 
 impl Default for State {
@@ -52,6 +59,8 @@ impl Default for State {
         Self {
             model: Md302::default(),
             bound: false,
+            knob: knob::Knob::default(),
+            glass: glass::Glass::default(),
             faults: [
                 Slave::new("sim/operation/failures/rel_ss_ahz"),
                 Slave::new("sim/operation/failures/rel_ss_alt"),
@@ -65,6 +74,8 @@ impl Default for State {
 /// Hand the failure flags back for a pause, replay or a rejected frame. The
 /// module keeps its state.
 pub fn release(rt: &mut Runtime, same_aircraft: bool) {
+    rt.standby.knob.release();
+    rt.standby.glass.clear();
     let sim = rt.sim.clone();
     for s in &mut rt.standby.faults {
         s.drop(&*sim, same_aircraft);
@@ -78,6 +89,7 @@ pub fn clear(rt: &mut Runtime, same_aircraft: bool) {
         s.held = false;
     }
     let capacity = rt.standby.model.capacity_min;
+    rt.standby.knob = knob::Knob::default();
     rt.standby.model = Md302 {
         capacity_min: capacity,
         ..Md302::default()
@@ -99,10 +111,13 @@ pub fn step(rt: &mut Runtime, dt: f64) {
     };
     let s = &mut rt.standby;
     s.model.step(dt, &inputs);
+    s.knob.tick(&s.model, dt);
     let dark = !s.model.showing();
     for f in &mut s.faults {
         f.drive(sim, dark);
     }
+    s.glass
+        .update(sim, !dark && sim.get_i(s.faults[1].handle) != 6, dt as f32);
     rt.electrics.standby_min = rt.standby.model.minutes();
 }
 
@@ -116,6 +131,7 @@ pub fn handle(rt: &mut Runtime, index: usize) {
         0 => m.failed = !m.failed,
         1 => m.stay_on(),
         2 => m.power_off(),
+        3..=5 => knob::input(rt, index),
         _ => {}
     }
 }
@@ -155,6 +171,8 @@ pub fn start(rt: &mut Runtime, board: &mut Board, commands: &mut Commands) {
     for (i, (key, description)) in COMMANDS.iter().enumerate() {
         commands.add(key, description, Action::Standby(i), false);
     }
+    s.glass.bind(sim);
+    glass::publish(board);
     board.value("standby_mode", |rt| f64::from(rt.standby.model.mode as i32));
     board.value("standby_showing", |rt| num(rt.standby.model.showing()));
     board.value("standby_failed", |rt| num(rt.standby.model.failed));

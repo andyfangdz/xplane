@@ -86,6 +86,114 @@ impl Rig {
 }
 
 #[test]
+fn controls_follow_power_and_keep_local_pressure_separate() {
+    let mut r = Rig::new();
+    r.run(0.5);
+    let ref_name = r.rt.standby.glass.baro.name;
+    r.sim.set_float(ref_name, 0, 29.92);
+    r.sim.with(ref_name, |v| v.writable = true);
+    r.sim.pressed.borrow_mut().clear();
+    r.press("standby_right");
+    r.press("standby_left");
+    assert_eq!(
+        &*r.sim.pressed.borrow(),
+        &[
+            "sim/instruments/barometer_stby_up",
+            "sim/instruments/barometer_stby_down"
+        ]
+    );
+    assert_eq!(r.read("standby_detent"), 0.);
+    assert_eq!(r.read("standby_barometer_adjusting"), 1.);
+    r.run(2.1);
+    assert_eq!(r.read("standby_barometer_adjusting"), 0.);
+    r.sim.set_float(ref_name, 0, 31.);
+    r.press("standby_right");
+    assert_eq!(r.sim.pressed.borrow().len(), 2);
+    r.press("standby_push");
+    r.rt.standby.knob.release();
+    r.press("standby_left");
+    assert!(r.rt.standby.knob.bias < 0.);
+    r.press("standby_push");
+    assert_eq!(r.rt.standby.knob.page, knob::Page::Flight);
+    r.press("standby_push");
+    r.run(2.1);
+    assert_eq!(r.rt.standby.knob.page, knob::Page::Menu);
+    r.press("standby_right");
+    r.press("standby_push");
+    r.press("standby_right");
+    assert_eq!(r.read("standby_mbar"), 0.);
+    r.press("standby_push");
+    assert_eq!(r.read("standby_mbar"), 1.);
+    r.run(10.2);
+    assert_eq!(r.rt.standby.knob.page, knob::Page::Flight);
+    r.sim.set_float(ref_name, 0, 29.92);
+    r.press("standby_right");
+    let value = r.sim.value(ref_name).f[0] * knob::HPA_PER_INHG;
+    assert!((value - 1014.).abs() < 0.01);
+    assert_eq!(r.sim.pressed.borrow().len(), 2);
+}
+
+#[test]
+fn switching_off_selecting_on_and_returning_power() {
+    for stay in [false, true] {
+        let mut r = Rig::new();
+        r.run(0.5);
+        electrics::toggle(&mut r.rt, Breaker::StbyA as i32);
+        electrics::toggle(&mut r.rt, Breaker::StbyB as i32);
+        r.run(1.);
+        assert_eq!(r.rt.standby.knob.page, knob::Page::Shutdown);
+        assert_eq!(r.rt.standby.knob.cursor, 1);
+        if stay {
+            r.press("standby_left");
+            assert_eq!(r.rt.standby.knob.cursor, 0);
+        }
+        r.press("standby_push");
+        r.run(0.2);
+        assert_eq!(r.lit(), stay);
+        assert_eq!(r.read("standby_on_battery"), num(stay));
+        assert_eq!(r.rt.standby.knob.page, knob::Page::Flight);
+        if !stay {
+            r.press("standby_left");
+            r.press("standby_push");
+            assert_eq!(r.read("standby_detent"), 0.);
+            assert_eq!(r.rt.standby.knob.page, knob::Page::Flight);
+        }
+        electrics::toggle(&mut r.rt, Breaker::StbyA as i32);
+        r.run(6.);
+        assert!(r.lit());
+        assert_eq!(r.read("standby_mode"), 2.);
+    }
+}
+
+#[test]
+fn separate_attitude_and_pressure_sources_with_lost_heading_link() {
+    let mut r = Rig::new();
+    r.run(0.5);
+    r.rt.eis.last_baro = 29.92;
+    r.sim.set_float(r.rt.standby.glass.baro.name, 0, 29.92);
+    r.sim
+        .set_float("sim/cockpit2/gauges/indicators/altitude_ft_stby", 0, 1000.);
+    r.sim.set_float("sim/flightmodel/position/theta", 0, 7.);
+    r.sim.set_float("sim/flightmodel/position/phi", 0, -12.);
+    r.airborne(110.);
+    let reading = glass::read(&r.rt);
+    assert!(reading.sync && reading.heading.is_some());
+    r.sim.set_int("sim/operation/failures/rel_g_arthorz", 0, 6);
+    r.sim.set_int("sim/operation/failures/rel_adc_comp", 0, 6);
+    let reading = glass::read(&r.rt);
+    assert_eq!(reading.heading, None);
+    assert_eq!(reading.attitude, Some([7., -12., 0.]));
+    assert_eq!(reading.alt, Some(1000.));
+    assert_eq!(reading.ias, Some(110.));
+    r.sim.set_int("sim/operation/failures/rel_ss_alt", 0, 6);
+    r.sim.set_float("sim/flightmodel/position/R", 0, 301.);
+    let reading = glass::read(&r.rt);
+    assert_eq!(reading.attitude, None);
+    assert_eq!(reading.alt, None);
+    assert_eq!(reading.ias, Some(110.));
+}
+
+#[test]
 fn runs_from_either_feed_then_its_own_battery() {
     let mut r = Rig::new();
     r.run(0.5);

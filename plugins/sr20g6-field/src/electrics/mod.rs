@@ -16,11 +16,14 @@ use crate::{
 use sr20g6_core::{
     eis::limits::{self, Band, Bus, Source, Timers},
     elec::{BREAKERS, Breaker, Fuse, Inputs, Model, NODE_KEY, Node, group_of},
-    num::{clamp, max},
+    num::clamp,
 };
 
+mod audio;
+mod convenience;
+
 /// Number of training faults inside the network.
-pub const FAULT_COUNT: usize = 4;
+pub const FAULT_COUNT: usize = 6;
 
 /// Training faults inside the network, by position in [`State::fault`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,6 +36,10 @@ pub enum Fault {
     NoTrip = 2,
     /// The essential diode conducts both ways.
     Diode = 3,
+    /// GPS 1 receiver, leaving COM, NAV and the GIA bus powered.
+    Gps1 = 4,
+    /// GPS 2 receiver.
+    Gps2 = 5,
 }
 
 /// Command and dataref keys of the training faults.
@@ -41,6 +48,8 @@ pub const FAULT_KEY: [&str; FAULT_COUNT] = [
     "fault_alt2_volts",
     "fault_no_trip",
     "fault_diode",
+    "fault_gps1",
+    "fault_gps2",
 ];
 /// Display labels of the training faults.
 pub const FAULT_LABEL: [&str; FAULT_COUNT] = [
@@ -48,6 +57,8 @@ pub const FAULT_LABEL: [&str; FAULT_COUNT] = [
     "ALT 2 overvolt",
     "Trip inoperative",
     "ESS diode short",
+    "GPS 1 failure",
+    "GPS 2 failure",
 ];
 
 /// Bits of [`State::source_mask`]: the sources delivering current at once.
@@ -200,7 +211,7 @@ impl Consumer {
 const AIR_CONDITIONING: &[Breaker] = &[Breaker::AcCompr, Breaker::CabinFan, Breaker::CabinAir];
 
 /// Number of simulator consumers that follow their breakers.
-pub const CONSUMER_COUNT: usize = 26;
+pub const CONSUMER_COUNT: usize = 28;
 
 /// A component failure that is not a breaker. These keep their old commands.
 #[derive(Clone, Copy, Debug)]
@@ -249,11 +260,7 @@ pub const EQUIPMENT: [(&str, Breaker); 11] = [
 
 /// Breakers whose consequence stays inside the plugin, with the reason the
 /// simulator cannot show it. Every other breaker drives a simulator item.
-pub const INERT: [(Breaker, &str); 6] = [
-    (
-        Breaker::ConvLights,
-        "dome and footwell lights are generic light switches with no failure flag",
-    ),
+pub const INERT: [(Breaker, &str); 5] = [
     (
         Breaker::Evs,
         "no EVS camera is fitted to this aircraft or modelled by the simulator",
@@ -279,6 +286,8 @@ pub const INERT: [(Breaker, &str); 6] = [
 /// Electrical state the rest of the plugin reads.
 #[derive(Clone, Debug)]
 pub struct State {
+    convenience: convenience::Controller,
+    audio: audio::Panel,
     /// Whether every dataref the network needs was found.
     pub bound: bool,
     /// 1 once the network has a solution for this flight.
@@ -378,14 +387,15 @@ pub struct State {
     pub bat_fault: [Slave; 2],
     /// Starter failure.
     pub start_fault: Slave,
+    /// The legacy navigator exposes one usable GPS solution. Drop it only
+    /// while neither receiver path can supply a fix.
+    pub gps_loss: Slave,
     /// Landing light failure.
     pub lamp_fault: Slave,
     /// Component failures that are not breakers.
     pub parts: [Part; PART_COUNT],
     /// The cabin fan speed, looked up on first use.
     pub fan_ref: Handle,
-    /// Seconds each trim motor keeps running after its position last moved.
-    pub trim_s: [f64; 2],
     /// Trim positions last frame.
     pub last_trim: [f64; 2],
     /// Seconds each distribution bus has been dead while the simulator's has
@@ -415,6 +425,11 @@ pub struct State {
     pub landing: Ref,
     /// Pitot heat switch.
     pub pitot: Ref,
+    /// Optional read-only transmitter activity on newer simulator builds.
+    pub com_tx: [Ref; 2],
+    /// Optional sensors for the Spectra recognition light controller.
+    pub(crate) height_agl: Ref,
+    photocell: Ref,
     /// Boost pump switch.
     pub boost: Ref,
     /// Flap handle.
@@ -449,6 +464,7 @@ impl Default for State {
     fn default() -> Self {
         use Breaker::*;
         Self {
+            convenience: convenience::Controller::default(),
             bound: false,
             ready: 0.0,
             volts: [0.0; 3],
@@ -511,16 +527,12 @@ impl Default for State {
                 consumer("sim/operation/failures/rel_com2", Com2, None),
                 consumer("sim/operation/failures/rel_xpndr", Xpndr, None),
                 consumer("sim/operation/failures/rel_dme", Dme, None),
-                consumer(
-                    "sim/operation/failures/rel_g_arthorz",
-                    Adahrs1,
-                    Some(Adahrs2),
-                ),
-                consumer(
-                    "sim/operation/failures/rel_adc_comp",
-                    Adahrs1,
-                    Some(Adahrs2),
-                ),
+                // Each GSU 75 contains an ADC and an AHRS. The optional
+                // second unit is fitted in this trial (POH 7, Avionics).
+                consumer("sim/operation/failures/rel_g_arthorz", Adahrs1, None),
+                consumer("sim/operation/failures/rel_adc_comp", Adahrs1, None),
+                consumer("sim/operation/failures/rel_g_arthorz_2", Adahrs2, None),
+                consumer("sim/operation/failures/rel_adc_comp_2", Adahrs2, None),
                 consumer("sim/operation/failures/rel_g_pfd", PfdA, Some(PfdB)),
                 consumer("sim/operation/failures/rel_g_mfd", MfdA, Some(MfdB)),
                 // POH 7-56 and 7-57: instrument and panel flood lighting.
@@ -551,6 +563,7 @@ impl Default for State {
                 Slave::new("sim/operation/failures/rel_batter1"),
             ],
             start_fault: Slave::new("sim/operation/failures/rel_startr0"),
+            gps_loss: Slave::new("sim/operation/failures/rel_gps"),
             lamp_fault: Slave::new("sim/operation/failures/rel_lites_land"),
             parts: [
                 part(
@@ -565,7 +578,6 @@ impl Default for State {
                 ),
             ],
             fan_ref: Handle::NULL,
-            trim_s: [0.0; 2],
             last_trim: [f64::NAN; 2],
             dead_s: [0.0; 3],
             idle_s: [0.0; 2],
@@ -580,6 +592,10 @@ impl Default for State {
             strobes: Ref::new("sim/cockpit2/switches/strobe_lights_on"),
             landing: Ref::new("sim/cockpit2/switches/landing_lights_on"),
             pitot: Ref::new("sim/cockpit2/ice/ice_pitot_heat_on_pilot"),
+            com_tx: [Ref::new("sim/atc/com1_tx"), Ref::new("sim/atc/com2_tx")],
+            height_agl: Ref::new("sim/flightmodel/position/y_agl"),
+            photocell: Ref::new("sim/graphics/misc/photo_auto_atten"),
+            audio: audio::Panel::default(),
             boost: Ref::new("sim/cockpit2/engine/actuators/fuel_pump_on"),
             handle_ratio: Ref::new("sim/cockpit2/controls/flap_ratio"),
             pitch_trim: Ref::new("sim/cockpit2/controls/elevator_trim"),
@@ -599,6 +615,16 @@ impl Default for State {
 }
 
 impl State {
+    /// Combine receiver training faults with external failures. Feeding
+    /// back our own aggregate failure here could latch GPS 1 out when the
+    /// pilot recovers only that receiver.
+    pub fn gps_faults(&self, raw: [i32; 2]) -> [bool; 2] {
+        [
+            self.fault[Fault::Gps1 as usize] != 0.0 || (raw[0] == 6 && !self.gps_loss.owned),
+            self.fault[Fault::Gps2 as usize] != 0.0 || raw[1] == 6,
+        ]
+    }
+
     /// Visit every failure dataref the network drives, in a fixed order.
     pub fn each_slave(&mut self, mut each: impl FnMut(&mut Slave)) {
         for c in &mut self.consumers {
@@ -614,6 +640,7 @@ impl State {
             each(s);
         }
         each(&mut self.start_fault);
+        each(&mut self.gps_loss);
         each(&mut self.lamp_fault);
         for p in &mut self.parts {
             each(&mut p.fault);
@@ -693,9 +720,48 @@ pub fn fed(rt: &Runtime, breaker: Breaker) -> bool {
     rt.electrics.ready != 0.0 && rt.electrics.model.fed[breaker.index()]
 }
 
+/// Availability of the pressure-switch signal (POH 7-66). A live
+/// breaker does not prove the detector is working. An external failure
+/// survives a breaker cycle, and armed faults have no effect yet.
+pub fn stall_detector(rt: &Runtime) -> bool {
+    fed(rt, Breaker::Stall)
+        && !rt
+            .electrics
+            .consumers
+            .iter()
+            .any(|c| c.a == Breaker::Stall && c.fault.external(&*rt.sim))
+}
+
 /// Whether the pitot heater is powered and not failed.
 pub fn pitot_heat(rt: &Runtime) -> bool {
     fed(rt, Breaker::Pitot) && rt.electrics.heat_fault.integer(&*rt.sim) != 6
+}
+
+/// Fan detent and compressor request before checking circuit power.
+/// The study panel also calls this on a press between flight loops.
+pub(crate) fn cabin_request(e: &mut State, sim: &dyn Sim, running: bool) -> (f64, bool) {
+    if e.fan_ref.is_null() {
+        e.fan_ref = sim.find("laminar/sr22/climate_fan_speed");
+    }
+    let fan = if e.fan_ref.is_null() {
+        0.0
+    } else {
+        match sim.get_f(e.fan_ref) {
+            v @ (1.0 | 2.0 | 3.0) => f64::from(v),
+            _ => 0.0,
+        }
+    };
+    // With our own breaker failure the network resolves the four circuits
+    // separately. An external rel_HVAC failure inhibits the cooling cycle.
+    let cooling = fan != 0.0
+        && running
+        && e.cooling.bound()
+        && e.cooling.integer(sim) == 1
+        && !e
+            .consumers
+            .iter()
+            .any(|item| item.a == Breaker::AcCond && item.fault.external(sim));
+    (fan, cooling)
 }
 
 /// Text describing alternator `i` (0 or 1).
@@ -769,7 +835,6 @@ fn forget(rt: &mut Runtime) {
     e.standby_min = 60.0;
     e.dead_s = [0.0; 3];
     for i in 0..2 {
-        e.trim_s[i] = 0.0;
         e.idle_s[i] = 0.0;
         e.last_trim[i] = f64::NAN;
     }
@@ -780,6 +845,7 @@ fn forget(rt: &mut Runtime) {
 pub fn clear(rt: &mut Runtime) {
     let same = rt.electrics.bound && engine::matches(rt);
     let sim = rt.sim.clone();
+    rt.electrics.audio.clear(&*sim, same);
     rt.electrics.each_slave(|s| {
         s.drop(&*sim, same);
         s.held = false;
@@ -787,6 +853,8 @@ pub fn clear(rt: &mut Runtime) {
     forget(rt);
     standby::clear(rt, same);
     let e = &mut rt.electrics;
+    e.convenience = convenience::Controller::default();
+    e.fan_ref = Handle::NULL;
     e.ready = 0.0;
     e.source_mask = 0.0;
     e.imbalance = 0.0;
@@ -839,6 +907,7 @@ pub fn release(rt: &mut Runtime) {
         && engine::matches(rt)
     {
         rt.electrics.each_slave(|s| s.drop(sim, true));
+        rt.electrics.audio.follow(sim, false);
         standby::release(rt, true);
         if rt.electrics.ready != 0.0 && rt.refs.paused.integer(sim) == 0 {
             rt.electrics.interruptions += 1.0;
@@ -1009,6 +1078,7 @@ fn cockpit(rt: &mut Runtime, battery: &[i32; 2], generator: &[i32; 2], dt: f64) 
         rt.electrics.ground_power = 0.0;
     }
     inputs.external = rt.electrics.ground_power != 0.0;
+    (inputs.convenience, inputs.halo) = convenience::demand(rt, inputs.bat1, dt);
     let mut key = [0_i32];
     let mut pump = [0_i32];
     sim.get_vi(rt.refs.key_position.handle, 0, &mut key);
@@ -1021,34 +1091,26 @@ fn cockpit(rt: &mut Runtime, battery: &[i32; 2], generator: &[i32; 2], dt: f64) 
     inputs.strobe = e.strobes.integer(sim) != 0;
     inputs.landing = e.landing.integer(sim) != 0;
     inputs.pitot = e.pitot.integer(sim) != 0;
-    inputs.pump = pump[0] != 0;
-    if e.fan_ref.is_null() {
-        e.fan_ref = sim.find("laminar/sr22/climate_fan_speed");
+    for (active, state) in inputs.com_tx.iter_mut().zip(&e.com_tx) {
+        *active = state.bound() && state.integer(sim) == 1;
     }
-    inputs.fan = if !e.fan_ref.is_null() {
-        clamp(f64::from(sim.get_f(e.fan_ref)), 0.0, 3.0)
-    } else {
-        0.0
-    };
-    // POH 7-66: only with the engine running.
-    inputs.cooling = inputs.fan > 0.0 && e.cooling.integer(sim) == 1 && rt.flight.running != 0.0;
+    inputs.pump = pump[0] != 0;
+    (inputs.fan, inputs.cooling) = cabin_request(e, sim, rt.flight.running != 0.0);
     inputs.flaps_moving =
         f64::from((e.handle_ratio.scalar(sim) - rt.refs.flap.scalar(sim)).abs()) > 0.005;
-    // A trim motor runs while its position changes.
+    // AP DISC stops the pitch motor even with the rocker still held.
+    // Use observed motion, with no current after the last moving frame.
     let trim = [
         f64::from(e.pitch_trim.scalar(sim)),
         f64::from(e.roll_trim.scalar(sim)),
     ];
-    for i in 0..2 {
-        e.trim_s[i] = if e.last_trim[i].is_finite() && (trim[i] - e.last_trim[i]).abs() > 1e-5 {
-            0.3
-        } else {
-            max(0.0, e.trim_s[i] - dt)
-        };
-        e.last_trim[i] = trim[i];
-    }
-    inputs.pitch_trim = e.trim_s[0] > 0.0;
-    inputs.roll_trim = e.trim_s[1] > 0.0;
+    let moving = |i: usize| {
+        let change = trim[i] - e.last_trim[i];
+        change.is_finite() && change.abs() > 1e-5
+    };
+    inputs.pitch_trim = moving(0);
+    inputs.roll_trim = moving(1);
+    e.last_trim = trim;
     inputs.servos = e.servos.integer(sim) != 0;
     let light = f64::from(e.dimmer.first(sim));
     inputs.dimmer = if light.is_finite() { light } else { 0.0 };
@@ -1138,7 +1200,14 @@ fn follow(
     e.blocked = [0.0; Breaker::COUNT];
     for c in &mut e.consumers {
         let powered = c.powered(&e.model.fed);
-        let want = !powered && c.breakers().any(reachable);
+        // The native PFD can select either sensor even when that unit's
+        // entire bus is dark. Cover both paths while the opposite bus is
+        // live, e.g. BAT 2 alone. Still release all flags at power-off.
+        let accessible = match c.a {
+            Breaker::Adahrs1 | Breaker::Adahrs2 => group[1] || group[2],
+            _ => c.breakers().any(reachable),
+        };
+        let want = !powered && accessible;
         c.fault.drive(sim, want);
         if c.fault.held {
             for cb in c.breakers() {
@@ -1162,6 +1231,23 @@ fn follow(
         e.blocked[Breaker::Landing.index()] = 1.0;
     }
     let fed = &e.model.fed;
+    // A single receiver failure in the SR20 trainer leaves the shared
+    // solution intact. rel_gps alone puts *both* native displays in DR.
+    // Don't select a different CDI, change the leg or write to rel_gps2.
+    let receivers = [&rt.eis.gps1, &rt.eis.gps2];
+    let lost = if receivers.iter().all(|r| r.bound()) && (group[1] || group[2]) {
+        let gps = e.gps_faults(receivers.map(|r| r.integer(sim)));
+        (gps[0] || !fed[Breaker::Gia1.index()] || e.gia_a.integer(sim) == 6)
+            && (gps[1] || !fed[Breaker::Gia2.index()] || e.gia_b.integer(sim) == 6)
+    } else {
+        false
+    };
+    e.gps_loss.drive(sim, lost);
+    // A failed COM 1 can still be selected but will be silent. Its
+    // breaker and the normal receiver failures remain independent.
+    let bypass = !fed[Breaker::Audio.index()]
+        && (e.model.live[Node::Ess1.index()] || e.model.live[Node::Main2.index()]);
+    e.audio.follow(sim, bypass);
     for (i, (_, cb)) in EQUIPMENT.iter().enumerate() {
         e.equipment[i] = num(fed[cb.index()]);
     }
@@ -1230,6 +1316,11 @@ pub fn step(rt: &mut Runtime, dt: f64) {
         e.warm = true;
     }
     e.model.step(dt, &inputs);
+    e.convenience.output(
+        inputs.convenience,
+        inputs.halo,
+        e.model.fed[Breaker::ConvLights.index()],
+    );
     e.ready = 1.0;
     show_breakers(rt);
     follow(rt, &inputs, &native, &battery, &generator, dt);
@@ -1291,8 +1382,8 @@ pub fn step(rt: &mut Runtime, dt: f64) {
         e.model.relay_bat1 && !inputs.bat_failed[0],
         e.model.relay_bat2 && !e.model.open(Breaker::Bat2),
     ];
-    // 24 V at 11 and 7 Ah.
-    const NOMINAL: [f64; 2] = [264.0, 168.0];
+    // Keep the published Wh refs on the nominal 24 V nameplate scale.
+    // Remaining service time accounts for rate and installed endurance.
     for i in 0..2 {
         if g[i] > NOISE_A {
             mask |= if i == 0 { feed::ALT1 } else { feed::ALT2 };
@@ -1302,7 +1393,7 @@ pub fn step(rt: &mut Runtime, dt: f64) {
         e.battery_amps[i] = clean(b[i]);
         e.battery_volts[i] = battery.volts;
         e.charge_pct[i] = 100.0 * battery.soc;
-        e.reserve_wh[i] = NOMINAL[i] * battery.soc;
+        e.reserve_wh[i] = 24.0 * battery.amp_hours * battery.soc;
         e.available[i] = if connected[i] && battery.soc > 0.0 {
             1.0
         } else {
@@ -1365,11 +1456,11 @@ pub fn step(rt: &mut Runtime, dt: f64) {
     };
     let start_kg = f64::from(e.initial.scalar(sim));
     let burned = f64::from(e.used.scalar(sim));
-    let rem = if start_kg >= 0.0 && burned >= 0.0 && (start_kg + burned).is_finite() {
-        max(0.0, start_kg - burned) * LB_PER_KG / 6.0
-    } else {
-        f64::NAN
-    };
+    // Sample a copy. The EIS records the actual interval once in its
+    // flight-loop step. Compare the same corrected count for low fuel.
+    let mut meter = rt.eis.meter;
+    let (initial, used) = meter.sample(start_kg * LB_PER_KG / 6.0, burned * LB_PER_KG / 6.0, true);
+    let rem = sr20g6_core::eis::data::fuel(initial, used, f64::NAN, f64::NAN).remaining;
     let fed = &e.model.fed;
     let engine_data = fed[Breaker::Gea.index()]
         && e.gea_fault.integer(sim) != 6
@@ -1405,6 +1496,11 @@ pub fn handle(rt: &mut Runtime, action: Action) {
             rt.flight.bypassed = 0.0;
         }
         Action::GroundPower => toggle_ground(rt),
+        Action::CabinLight(position) => {
+            if usable(rt) {
+                rt.electrics.convenience.select(position);
+            }
+        }
         Action::Breaker(i) => toggle(rt, i as i32),
         Action::Short(i) => toggle_short(rt, i as i32),
         Action::Part(i) => toggle_part(rt, i as i32),
@@ -1428,6 +1524,14 @@ pub fn start(rt: &mut Runtime, board: &mut Board, commands: &mut Commands) {
             ok = false;
         }
     }
+    // Missing activity data means idle receive. A transmitter indicator
+    // must never become a prerequisite for electrical power.
+    for r in &mut rt.electrics.com_tx {
+        r.bind(sim);
+    }
+    rt.electrics.audio.bind(sim);
+    rt.electrics.height_agl.bind(sim);
+    rt.electrics.photocell.bind(sim);
     rt.electrics.each_slave(|s| {
         s.handle = sim.find(s.path);
         if s.handle.is_null() {
@@ -1501,8 +1605,9 @@ pub fn start(rt: &mut Runtime, board: &mut Board, commands: &mut Commands) {
         Action::GroundPower,
         false,
     );
+    convenience::start(board, commands);
     type Read = fn(&Runtime) -> f64;
-    let values: [(&str, Read); 48] = [
+    let values: [(&str, Read); 50] = [
         ("electrics_ready", |rt| rt.electrics.ready),
         ("m1_volts", |rt| rt.electrics.volts[0]),
         ("m2_volts", |rt| rt.electrics.volts[1]),
@@ -1549,11 +1654,36 @@ pub fn start(rt: &mut Runtime, board: &mut Board, commands: &mut Commands) {
         ("starter_amps", |rt| rt.electrics.starter_amps),
         ("breakers_open", |rt| rt.electrics.open_count),
         ("fuses_open", |rt| rt.electrics.fuses_open),
+        // Supply to either input. A failed display can still have power.
+        ("pfd_powered", |rt| {
+            num(fed(rt, Breaker::PfdA) || fed(rt, Breaker::PfdB))
+        }),
+        ("mfd_powered", |rt| {
+            num(fed(rt, Breaker::MfdA) || fed(rt, Breaker::MfdB))
+        }),
         ("standby_battery_min", |rt| rt.electrics.standby_min),
         ("electrics_interruptions", |rt| rt.electrics.interruptions),
     ];
     for (key, read) in values {
         board.value(key, read);
+    }
+    // Unlike a panel breaker an MCU fuse cannot be pushed in. Expose its
+    // branch and current for diagnosis without adding a reset command.
+    const FUSE_KEYS: [&str; Fuse::COUNT] = [
+        "alt1", "alt2", "bat1", "tie", "ess_mdb1", "ess_mdb2", "ess_bat", "main3", "ac1", "ac2",
+        "main1", "main2", "noness", "ess1", "ess2", "conv",
+    ];
+    for (i, key) in FUSE_KEYS.iter().enumerate() {
+        board.value(&format!("fuse_{key}_open"), move |rt| {
+            num(rt.electrics.ready != 0.0 && rt.electrics.model.blown[i])
+        });
+        board.value(&format!("fuse_{key}_amps"), move |rt| {
+            if rt.electrics.ready != 0.0 {
+                rt.electrics.model.fuse_amps[i]
+            } else {
+                0.0
+            }
+        });
     }
     for (i, (key, _)) in EQUIPMENT.iter().enumerate() {
         board.value(&format!("{key}_powered"), move |rt| {
@@ -1562,6 +1692,10 @@ pub fn start(rt: &mut Runtime, board: &mut Board, commands: &mut Commands) {
     }
     board.value("pfd_fan_fail", |rt| rt.electrics.fan_fail[0]);
     board.value("mfd_fan_fail", |rt| rt.electrics.fan_fail[1]);
+    board.value("audio_direct", |rt| num(rt.electrics.audio.direct));
+    board.value("audio_selection_blocked", |rt| {
+        num(rt.electrics.audio.blocked)
+    });
     rt.electrics.bound = true;
     standby::start(rt, board, commands);
 }

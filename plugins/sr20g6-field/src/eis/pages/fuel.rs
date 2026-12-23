@@ -11,7 +11,7 @@ use sr20g6_core::{
 
 pub(super) fn draw_fuel(p: &mut Pen, state: &Editor) {
     let proposed = state.proposed;
-    let prior_fuel = state.original;
+    let prior_fuel = state.prior_fuel;
     p.softkey(10, "UNDO", false);
     // Perspective+ Pilot's Guide 190-02183-03 Rev A, Figs 3-9 and 5-83.
     p.softkey(2, "FULL", false);

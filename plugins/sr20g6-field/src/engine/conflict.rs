@@ -43,8 +43,14 @@ const NAMES: [(u32, &str); 8] = [
 pub struct Conflicts {
     /// Bits of the corrections standing down, published as `conflict`.
     pub mask: u32,
-    /// The overrides are held by another writer.
+    /// The overrides were occupied, lost or could not be acquired.
     pub overrides: bool,
+    /// Time since the first linkage step after a load, in simulated seconds.
+    pub startup_s: f64,
+    /// Initial lever position. Returning to idle cannot reopen the retry.
+    pub startup_lever: Option<f64>,
+    /// A reset, another writer or leaving the parked state ends the one retry.
+    pub startup_closed: bool,
     /// Quiet period of each latched correction, by bit order.
     pub quiet: [Quiet; 8],
 }
@@ -82,6 +88,10 @@ pub fn publish(rt: &mut Runtime) {
         for (bit, name) in NAMES {
             let (what, effect) = name.split_once("; ").unwrap_or((name, ""));
             if mask & bit != 0 && before & bit == 0 {
+                if bit == OVERRIDES {
+                    rt.sim.log("[SR20 G6] Lost or unavailable throttle and propeller overrides. Governor suspended.\n");
+                    continue;
+                }
                 rt.sim.log(&format!(
                     "[SR20 G6] Another writer holds the {what}. {effect} suspended.\n"
                 ));
@@ -141,8 +151,10 @@ pub fn recover(rt: &mut Runtime, dt: f64) {
         && brakes.brake_co.bound()
         && brakes.brake_loaded > 0.0
         && (brakes.brake_co.scalar(sim) - brakes.brake_loaded).abs() <= 1e-5_f32;
-    let flaps_back =
-        brakes.flaps_blocked && brakes.flap_lift.restored(sim) && brakes.flap_moment.restored(sim);
+    let flaps_back = brakes.flaps_blocked
+        && brakes.flap_lift.restored(sim)
+        && brakes.flap_moment.restored(sim)
+        && brakes.flap_drag.restored(sim);
     let engine = &mut rt.engine;
     let quiet = &mut engine.conflicts.quiet;
     if quiet[slot(POWER_LIMIT)].settled(power_back, dt) {
@@ -185,8 +197,12 @@ pub fn rearm(rt: &mut Runtime) {
     e.conflict = false;
     e.fuel_map.blocked = false;
     e.conflicts.overrides = false;
+    e.conflicts.startup_s = 0.;
+    e.conflicts.startup_lever = None;
+    e.conflicts.startup_closed = false;
     e.conflicts.quiet = Default::default();
     rt.instruments.warned_conflict = false;
+    crate::instruments::rearm_director(rt);
     rt.airframe.brake_blocked = false;
     rt.airframe.flaps_blocked = false;
 }

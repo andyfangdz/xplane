@@ -27,7 +27,12 @@ fn temperatures(draw: &InstrumentPainter, font: &InstrumentFont, s: &EngineFrame
     let values = if head { &s.cht } else { &s.egt };
     // -1 turns lean assist off. -2 is an unresolved tie for the first peak.
     let assist = !head && s.focus != -1;
-    let bottom = if assist && s.first >= 0 { 509. } else { 520. };
+    // A tied first peak can leave a unique Last marker below the bars.
+    let bottom = if assist && (s.first >= 0 || s.last >= 0) {
+        509.
+    } else {
+        520.
+    };
     let range = if head { [100., 500.] } else { [1000., 1600.] };
     let scale = LinearScale {
         range,

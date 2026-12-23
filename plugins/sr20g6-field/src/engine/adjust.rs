@@ -9,8 +9,8 @@ use crate::{
     sim::{Handle, Ref, Sim},
 };
 use sr20g6_core::{
-    engine_health::governor_rate,
-    losses,
+    engine_health::{governor_demand, governor_rate},
+    ignition, losses,
     num::{clamp, max, min},
     power::{self, Deck},
 };
@@ -91,8 +91,8 @@ pub(super) fn rating(rt: &mut Runtime, dt: f64, deck: &Deck) {
 /// shaft power, so injector delivery is modelled through the brake specific
 /// fuel consumption map instead and the pilot's mixture sets enrichment.
 /// Inside the handbook's range the map is trimmed until fuel flow is the
-/// deck's figure for the engine's air flow and mixture; outside it the
-/// enrichment rule below stands. Thrust and the aircraft's state are never
+/// deck's figure for the engine's air flow and mixture. Below the governor
+/// use a separate air-charge estimate. Thrust and the aircraft's state are never
 /// driven to a handbook target.
 #[derive(Clone, Debug, Default)]
 pub struct FuelMap {
@@ -108,6 +108,31 @@ pub struct FuelMap {
     pub owned_once: bool,
     /// Trim that brings fuel flow onto the deck.
     pub trim: power::Trim,
+}
+
+impl FuelMap {
+    // Stay below the same strict bound used when reading the coefficients.
+    const SFC_END: f32 = 1.0e-6;
+    const NORMAL_LIMIT: f64 = 2.;
+
+    /// At low manifold pressure the native engine can still turn rapidly
+    /// with very little shaft output. A fixed 2x ceiling then clips the
+    /// richer mixtures first as the engine moves away from best power.
+    /// Allow up to one more unit of scale in this corner only. Use the
+    /// same charge and governor anchors as the off-governor fuel estimate.
+    fn limit(&self, rpm: f64, map_inhg: f64, part_weight: f64, ground: f64) -> f64 {
+        let speed = clamp((rpm - 1800.) / 450., 0., 1.);
+        let low_mp = clamp((12. - map_inhg) / 2., 0., 1.);
+        // Ease to a flat limit as the governor transition begins.
+        // At 1,213 RPM on the ground the old 2x ceiling limited the
+        // charge estimate to 2.77 gal/h. Allow up to 2.6x only with
+        // accepted low-speed induction and healthy part-load metering.
+        // Never stack the two allowances or exceed a coefficient limit.
+        let extra = part_weight * max(speed * (2. - speed) * low_mp, 0.60 * ground);
+        let largest = self.base.into_iter().fold(0., f32::max);
+        let safe = f64::from(Self::SFC_END.next_down()) / f64::from(largest);
+        min(Self::NORMAL_LIMIT + extra, safe)
+    }
 }
 
 pub(super) fn fuel_points(rt: &Runtime) -> [Ref; 4] {
@@ -131,7 +156,40 @@ pub(super) fn fuel_map_reset(rt: &mut Runtime) {
         }
     }
     rt.engine.fuel_map.owned = false;
+    let trim = &mut rt.engine.fuel_map.trim;
+    trim.value = min(trim.value, FuelMap::NORMAL_LIMIT);
     rt.engine.enrichment = 1.0;
+}
+
+/// Deposits reduce combustion efficiency, not the air entering the
+/// cylinders. Keep charge metering through gradual fouling and normal
+/// magneto timing on the ground only. No tolerance on the total loss:
+/// any other derate still hands part-load fueling back to the simulator.
+pub(super) fn charge_allowed(rt: &Runtime) -> bool {
+    let f = &rt.flight;
+    if f.cranking || !f.fuel_pressure.is_finite() || f.fuel_pressure <= 0. {
+        return false;
+    }
+    if f.effects.power_loss == 0. {
+        return true;
+    }
+    let m = &rt.engine.models;
+    if rt.refs.on_ground.integer(&*rt.sim) != 1
+        || f.engine_transients.start_roughness > 0.
+        || m.faults != ignition::Faults::default()
+        || m.feed_loss > 0.
+        || m.oil.seized
+        || m.stop_s > 0.
+    {
+        return false;
+    }
+    let mut expected = f.effects.deposit_loss;
+    if f.single_mag && m.ignition.power_loss == ignition::LEFT_LATE_LOSS {
+        expected = super::models::combine(expected, ignition::LEFT_LATE_LOSS);
+    } else if m.ignition.power_loss != 0. {
+        return false;
+    }
+    f.effects.power_loss == expected
 }
 
 /// Scale the fuel map for this frame.
@@ -148,7 +206,9 @@ pub(super) fn fuel_map_update(rt: &mut Runtime, dt: f64, deck: &Deck) {
     for (n, point) in points.iter().enumerate() {
         let v = point.scalar(&*sim);
         let map = &rt.engine.fuel_map;
-        if !(v > 0.0 && v < 1.0e-6_f32) || !point.writable(&*sim) || (map.owned && v != map.sent[n])
+        if !(v > 0.0 && v < FuelMap::SFC_END)
+            || !point.writable(&*sim)
+            || (map.owned && v != map.sent[n])
         {
             fuel_map_reset(rt);
             rt.engine.fuel_map.blocked = true;
@@ -172,6 +232,7 @@ pub(super) fn fuel_map_update(rt: &mut Runtime, dt: f64, deck: &Deck) {
     const LEAN_BSFC: f64 = 0.954;
     let rest = 1.0
         + ((1.0 - LEAN_BSFC) * rich + (0.30 - 0.065 * altitude_fraction) * rich * rich) / LEAN_BSFC;
+    let healthy = charge_allowed(rt);
     let engine = &mut rt.engine;
     // This frame's flow was metered with the map written last frame.
     let applied = if engine.fuel_map.owned {
@@ -179,11 +240,23 @@ pub(super) fn fuel_map_update(rt: &mut Runtime, dt: f64, deck: &Deck) {
     } else {
         1.0
     };
-    engine
-        .fuel_map
-        .trim
-        .follow(deck.gph, flight.gph, applied, deck.weight, dt, 0.6, 2.0);
-    engine.enrichment = engine.fuel_map.trim.blend(rest, deck.weight);
+    let (gph, weight) = deck.metering(healthy);
+    let part_weight = if healthy && !flight.single_mag {
+        deck.part_weight
+    } else {
+        0.
+    };
+    let limit = engine.fuel_map.limit(
+        flight.rpm,
+        flight.map_inhg,
+        part_weight,
+        engine.intake_air.ground.weight,
+    );
+    let trim = &mut engine.fuel_map.trim;
+    // Do not carry extra scale through a throttle advance, a fault or idle.
+    trim.value = min(trim.value, limit);
+    trim.follow(gph, flight.gph, applied, weight, dt, 0.6, limit);
+    engine.enrichment = min(trim.blend(rest, weight), limit);
     for (n, point) in points.iter().enumerate() {
         let map = &mut engine.fuel_map;
         map.sent[n] = (f64::from(map.base[n]) * engine.enrichment) as f32;
@@ -197,6 +270,7 @@ pub(super) fn uncouple(rt: &mut Runtime) {
     let sim = rt.sim.clone();
     let flight = &mut rt.flight;
     if on(flight.coupled) {
+        rt.engine.conflicts.startup_closed = true;
         sim.set_i(rt.refs.pitch_lock.handle, 0);
         sim.set_i(rt.refs.throttle_lock.handle, 0);
     }
@@ -215,18 +289,46 @@ pub(super) fn uncouple(rt: &mut Runtime) {
 #[allow(clippy::manual_range_contains)]
 pub(super) fn linkage(rt: &mut Runtime, dt: f64) -> bool {
     let sim = rt.sim.clone();
+    let refs = &rt.refs;
+    let conflicts = &mut rt.engine.conflicts;
+    // A paired clear at startup can follow several seconds at idle on the
+    // ramp (3.232 s on H). Keep the original maximum for a loaded lever.
+    // Only an uninterrupted idle start earns the longer window. End both
+    // on first movement, shutdown or throttle use, even if later reversed.
+    const STARTUP_PAIR_S: f64 = 2.25;
+    const IDLE_PAIR_S: f64 = 6.;
+    const IDLE: f64 = 0.01;
+    conflicts.startup_s += dt;
+    if !conflicts.startup_closed {
+        let lever = rt.flight.lever;
+        let initial = *conflicts.startup_lever.get_or_insert(lever);
+        let idle = initial <= IDLE && lever <= IDLE;
+        let limit = if idle { IDLE_PAIR_S } else { STARTUP_PAIR_S };
+        conflicts.startup_closed = !(conflicts.startup_s <= limit
+            && on(rt.flight.running)
+            && (lever - initial).abs() <= IDLE
+            && (lever <= IDLE) == (initial <= IDLE)
+            && refs.on_ground.integer(&*sim) == 1
+            && refs.groundspeed.scalar(&*sim).abs() < 0.25);
+    }
     if !on(rt.flight.running) {
         rt.flight.bypassed = 0.0;
         uncouple(rt);
         return true;
     }
-    let refs = &rt.refs;
     let flight = &mut rt.flight;
     if !(flight.lever >= 0.0 && flight.lever <= 1.01) {
         return false;
     }
-    let conflicts = &mut rt.engine.conflicts;
-    let held = refs.pitch_lock.integer(&*sim) != 0 || refs.throttle_lock.integer(&*sim) != 0;
+    let pitch = refs.pitch_lock.integer(&*sim);
+    let throttle = refs.throttle_lock.integer(&*sim);
+    let held = pitch != 0 || throttle != 0;
+    let retry_pair = on(flight.coupled) && !held && !conflicts.startup_closed;
+    if retry_pair {
+        // Re-enter the acquisition path to seed pitch and RPM and verify both.
+        conflicts.startup_closed = true;
+        flight.coupled = 0.;
+    }
     if !on(flight.coupled) {
         flight.pitch = f64::from(refs.blade.first(&*sim));
         if !flight.pitch.is_finite() {
@@ -237,6 +339,10 @@ pub(super) fn linkage(rt: &mut Runtime, dt: f64) -> bool {
         // linkage. It takes them back once they have been free two seconds.
         let quiet = &mut conflicts.quiet[0];
         if held {
+            if !conflicts.overrides {
+                sim.log(&format!("[SR20 G6] Overrides occupied before acquisition (pitch={pitch}, throttle={throttle}, t={:.3}).\n", conflicts.startup_s));
+            }
+            conflicts.startup_closed = true;
             conflicts.overrides = true;
             quiet.settled(false, dt);
             return true;
@@ -253,7 +359,12 @@ pub(super) fn linkage(rt: &mut Runtime, dt: f64) -> bool {
         flight.coupled = 1.0;
         rt.engine.last_rpm = flight.rpm;
     }
-    if refs.pitch_lock.integer(&*sim) == 0 || refs.throttle_lock.integer(&*sim) == 0 {
+    let pitch = refs.pitch_lock.integer(&*sim);
+    let throttle = refs.throttle_lock.integer(&*sim);
+    if pitch == 0 || throttle == 0 {
+        sim.log(&format!("[SR20 G6] Override readback lost (pitch={pitch}, throttle={throttle}, t={:.3}, ground={}, speed={:.2}).\n",
+            conflicts.startup_s, refs.on_ground.integer(&*sim), refs.groundspeed.scalar(&*sim)));
+        conflicts.startup_closed = true;
         // Someone else released an override the plugin held. Let go of the
         // other one too: left behind, it would freeze its lever with nobody
         // driving it, and would look like another writer's from then on.
@@ -266,6 +377,12 @@ pub(super) fn linkage(rt: &mut Runtime, dt: f64) -> bool {
         conflicts.quiet[0] = Default::default();
         return true;
     }
+    if retry_pair {
+        sim.log(&format!(
+            "[SR20 G6] Both overrides cleared at startup. Reacquired and verified at rest (t={:.3}, dt={dt:.3}).\n",
+            conflicts.startup_s,
+        ));
+    }
     const DETENT: f64 = 0.875;
     flight.butterfly = min(flight.lever / DETENT, 1.0);
     // Filter ice or a selected blockage limits the engine's effective
@@ -276,8 +393,8 @@ pub(super) fn linkage(rt: &mut Runtime, dt: f64) -> bool {
         flight.butterfly *= opening;
     }
     flight.governor = 2500.0 + 200.0 * clamp((flight.lever - DETENT) / (1.0 - DETENT), 0.0, 1.0);
-    let rate =
-        0.025 * (flight.rpm - flight.governor) + 0.003 * (flight.rpm - rt.engine.last_rpm) / dt;
+    let acceleration = (flight.rpm - rt.engine.last_rpm) / dt;
+    let rate = governor_demand(flight.rpm, flight.governor, acceleration);
     rt.engine.last_rpm = flight.rpm;
     flight.fine_stop = f64::from(refs.min_pitch.first(&*sim));
     let coarse_stop = f64::from(refs.max_pitch.first(&*sim));
@@ -347,7 +464,7 @@ fn wanted_loss(rt: &Runtime, live: bool) -> f64 {
     } else if rt.refs.on_ground.integer(&*rt.sim) != 0 || flight.gph > 0.01 {
         1.0
     } else {
-        losses::DEAD
+        losses::windmilling(flight.rpm)
     }
 }
 
@@ -513,6 +630,8 @@ pub struct IntakeAir {
     pub blocked: bool,
     /// The multiplier in force, published as `map_scale`.
     pub scale: f64,
+    /// Additional low-speed induction factor accepted by the simulator.
+    pub ground: power::ground::Induction,
 }
 
 impl Default for IntakeAir {
@@ -524,15 +643,22 @@ impl Default for IntakeAir {
             owned: false,
             blocked: false,
             scale: 1.0,
+            ground: power::ground::Induction::default(),
         }
     }
 }
 
 /// Apply or withdraw the warm-day manifold-pressure correction for this frame.
-pub(super) fn intake_air_update(rt: &mut Runtime, live: bool, dt: f64) {
+pub(super) fn intake_air_update(
+    rt: &mut Runtime,
+    live: bool,
+    dt: f64,
+    ground: power::ground::Induction,
+) {
     let sim = rt.sim.clone();
     let flight = &rt.flight;
     let air = &mut rt.engine.intake_air;
+    air.ground = power::ground::Induction::default();
     if !air.reference.bound() || air.blocked {
         return;
     }
@@ -557,7 +683,7 @@ pub(super) fn intake_air_update(rt: &mut Runtime, live: bool, dt: f64) {
         }
         air.loaded = now;
     }
-    air.scale = if live {
+    let warm = if live {
         power::intake_scale(
             air.scale,
             flight.map_inhg,
@@ -567,6 +693,14 @@ pub(super) fn intake_air_update(rt: &mut Runtime, live: bool, dt: f64) {
             dt,
             &flight.tune,
         )
+    } else {
+        1.0
+    };
+    // Limit the rise while the engine catches. A rapid opening or
+    // advancing into the takeoff regime must remove it immediately.
+    let next_scale = warm * (1. + ground.extra);
+    air.scale = if live {
+        next_scale.min(air.scale.max(warm) + dt * 0.8)
     } else {
         1.0
     };
@@ -589,6 +723,10 @@ pub(super) fn intake_air_update(rt: &mut Runtime, live: bool, dt: f64) {
         return;
     }
     air.owned = true;
+    if ground.extra > 0. {
+        air.ground.extra = (air.scale / warm - 1.).max(0.);
+        air.ground.weight = ground.weight * (air.ground.extra / ground.extra).min(1.);
+    }
 }
 
 /// The two unused cylinder columns of the stock engine page. The page always

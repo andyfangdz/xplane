@@ -3,7 +3,7 @@
 //!
 //! Garmin 190-02183-03 Rev A, figures 3-5 and 3-18. Positions are measured
 //! from the upper-left of the display, y down, in display texels.
-use super::scene::{Arc, Argb, Bar, Item, Rail, Scene, Shape, Softkey, Tape, Tick};
+use super::scene::{Arc, Argb, Bar, Item, Rail, Scene, Shape, Softkey, Spacing, Tape, Tick};
 use crate::runtime::Runtime;
 pub(super) use sr20g6_core::eis::limits::{self, Band};
 use sr20g6_core::eis::{GRAY, Ink, RED, WHITE, YELLOW, data, fuel_ink};
@@ -251,9 +251,16 @@ impl<'a> Pen<'a> {
         );
     }
 
-    /// Text from its left edge in the strike for `step`, its characters
-    /// `pitch` apart.
-    pub(super) fn spaced(&mut self, x: f32, y: f32, step: i32, pitch: f32, ink: Ink, text: &str) {
+    /// Set a line in the native strike without resampling glyphs.
+    pub(super) fn spaced(
+        &mut self,
+        x: f32,
+        y: f32,
+        step: i32,
+        spacing: Spacing,
+        ink: Ink,
+        text: &str,
+    ) {
         self.push(
             self.layer,
             ink,
@@ -261,7 +268,7 @@ impl<'a> Pen<'a> {
                 x,
                 y: y.round(),
                 size: strike(step),
-                pitch,
+                spacing,
                 text: text.to_owned(),
             },
         );
@@ -474,7 +481,7 @@ pub(super) fn fuel_calculation(p: &mut Pen, rt: &Runtime) {
         p.text_at(814.0, 500.0 + 30.0 * i as f32, 11, WHITE, name, Align::Left);
     }
     let f = &e.stats;
-    let failed = e.bad_gea || e.bad_flow;
+    let failed = e.bad_flow && !e.bad_gea;
     let show =
         |p: &mut Pen, baseline: f32, v: f64, limit: f64, unit: &str, fmt: Fmt, band: Band| {
             if failed {

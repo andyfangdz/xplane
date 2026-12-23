@@ -4,17 +4,36 @@
 //! keys. `pages` draws.
 pub mod logic;
 pub mod pages;
+pub mod sensors;
 
 pub use logic::{
     Host, KEYS, KeyPhase, KeySpec, current_view, key_event, reset, reset_keys, sample_page, start,
-    stop, toggle_wb,
+    stop, suspend, toggle_wb,
 };
 
 use crate::sim::Ref;
 use sr20g6_core::{
-    eis::{Assist, Startup, data::Stats, limits::Timers},
+    eis::{
+        Assist, Startup,
+        data::{Stats, Totalizer},
+        indication::Indicator,
+        limits::Timers,
+    },
     wb::{self, route::Forecast},
 };
+
+/// Each combined display owns its own ENGINE submenu. The normal strip
+/// stays visible while choosing between ENGINE and SYSTEM.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Backup {
+    /// Standard PFD softkeys.
+    #[default]
+    Normal,
+    /// Engine strip and submenu.
+    Engine,
+    /// System strip and submenu.
+    System,
+}
 
 /// State of the display pages.
 #[derive(Clone, Debug)]
@@ -77,6 +96,8 @@ pub struct State {
     pub mfd_fail: Ref,
     /// Reversionary mode.
     pub backup: Ref,
+    /// ENGINE selections on the PFD and MFD respectively.
+    pub submenu: [Backup; 2],
     /// Whether the aircraft hides the stock engine strip.
     pub killed: Ref,
     /// Multifunction display computer failure.
@@ -147,6 +168,8 @@ pub struct State {
     pub bus_v: [f64; 3],
     /// Fuel used, US gal.
     pub used_gal: f64,
+    /// Corrects the simulator's cumulative counter for periods without engine data.
+    pub meter: Totalizer,
     /// Tachometer indication lost.
     pub bad_rpm: bool,
     /// Manifold pressure indication lost.
@@ -169,12 +192,16 @@ pub struct State {
     pub bad_egt: bool,
     /// Fuel quantity lost.
     pub bad_qty: bool,
-    /// Air data lost.
+    /// Air data from the selected side lost.
     pub bad_adc: bool,
+    /// PFD source selection and sensor comparison.
+    pub sensors: sensors::Sensors,
     /// Fuel remaining, range and endurance.
     pub stats: Stats,
     /// Delay timers of the engine page's alerts.
     pub delays: Timers,
+    /// Sampled display estimate, independent of engine torque.
+    pub power: Indicator,
     /// The loading kept for this flight.
     pub saved_plan: wb::Plan,
     /// The fuel and loading entry in progress.
@@ -197,6 +224,8 @@ pub struct State {
     pub wb_current: f64,
     /// 1 while the landing figures are estimates.
     pub wb_estimated: f64,
+    /// Planned taxi burn, lb.
+    pub wb_taxi: f64,
     /// Reserve fuel, US gal.
     pub wb_reserve: f64,
     /// Time to the destination, h, or -1.
@@ -211,8 +240,15 @@ pub struct State {
     pub wb_ramp: f64,
     /// Takeoff weight, lb.
     pub wb_takeoff: f64,
-    /// Number of usable GPS sources, or -1.
+    /// Powered receiver paths (bit 0 GPS 1, bit 1 GPS 2), or -1 before sampling.
     pub gps_sources: f64,
+    /// Receiver mask allowed for ground-based estimates. Zero during known
+    /// native solution loss even with a surviving receiver. -1 before sampling.
+    pub gps_solution: f64,
+    /// Seconds left in the GPS integrity restored indication.
+    pub gps_recovery: f64,
+    /// A usable path has already been observed since initialization.
+    pub gps_seen: bool,
     /// Range on the fuel remaining, NM, or -1.
     pub fuel_range_nm: f64,
     /// Economy, NM per US gal, or -1.
@@ -227,6 +263,63 @@ pub struct State {
     pub keys: logic::Extra,
     /// State owned by the drawing code.
     pub pages: pages::Extra,
+}
+
+impl State {
+    /// Power is calculated from engine and air data. The raw RPM and
+    /// manifold readings remain usable after loss of both air data paths.
+    pub fn power_available(&self) -> bool {
+        !(self.bad_gea || self.bad_adc || self.bad_map || self.bad_rpm)
+    }
+
+    /// Keep an isolated OAT or flow failure local to that channel. Use
+    /// the existing shaft indication outside the recorder calibration.
+    /// Loss of RPM, MAP, the ADC or GEA still crosses out the gauge.
+    pub fn power_value(&self, shaft: f64, bad_oat: bool) -> f64 {
+        if bad_oat || self.bad_flow || !shaft.is_finite() {
+            shaft
+        } else {
+            self.power.value().unwrap_or(shaft)
+        }
+    }
+
+    /// Normal engine pages follow the PFD. In display backup, the MFD
+    /// uses its own SENSOR row and can have a different ADC selected.
+    pub fn missing_air(&self, backup_mfd: bool) -> (bool, bool) {
+        let [pilot, multi] = self.sensors.selected;
+        if backup_mfd && pilot.adc != multi.adc {
+            (!self.sensors.air[multi.adc], !self.sensors.oat[multi.adc])
+        } else {
+            (self.bad_adc, self.bad_oat)
+        }
+    }
+
+    /// Failed input flags before propagating loss of a common data path.
+    /// This distinguishes a GEA outage from many failed probes.
+    pub fn failed_inputs(&self) -> u32 {
+        [
+            self.bad_gea,
+            self.bad_adc,
+            self.bad_oat,
+            self.bad_rpm,
+            self.bad_map,
+            self.bad_flow,
+            self.bad_qty,
+            self.bad_oil_t,
+            self.bad_oil_p,
+            self.bad_cht,
+            self.bad_egt,
+        ]
+        .into_iter()
+        .enumerate()
+        .fold(0, |mask, (i, bad)| mask | (u32::from(bad) << i))
+    }
+
+    /// These three data paths are needed for the lean assist control
+    /// and its peak tracker. The label and handler use the same rule.
+    pub fn assist_available(&self) -> bool {
+        !(self.bad_gea || self.bad_egt || self.bad_flow)
+    }
 }
 
 impl Default for State {
@@ -261,6 +354,7 @@ impl Default for State {
             pfd_fail: Ref::new("sim/operation/failures/rel_g_pfd"),
             mfd_fail: Ref::new("sim/operation/failures/rel_g_mfd"),
             backup: Ref::new("sim/cockpit2/EFIS/G1000_reversionary_mode"),
+            submenu: [Backup::Normal; 2],
             killed: Ref::new("sim/graphics/misc/kill_g1000_engine"),
             efis: Ref::new("sim/operation/failures/rel_efis_2"),
             gea: Ref::new("sim/operation/failures/rel_g_gea"),
@@ -296,6 +390,7 @@ impl Default for State {
             current_a: [0.0; 3],
             bus_v: [0.0; 3],
             used_gal: f64::NAN,
+            meter: Totalizer::default(),
             bad_rpm: false,
             bad_map: false,
             bad_oil_t: false,
@@ -308,8 +403,10 @@ impl Default for State {
             bad_egt: false,
             bad_qty: false,
             bad_adc: false,
+            sensors: sensors::Sensors::default(),
             stats: Stats::default(),
             delays: Timers::default(),
+            power: Indicator::default(),
             saved_plan: wb::Plan::default(),
             editor: wb::Editor::default(),
             calculation: wb::Inputs::default(),
@@ -322,6 +419,7 @@ impl Default for State {
             wb_current: 0.0,
             wb_estimated: 0.0,
             wb_reserve: 0.0,
+            wb_taxi: wb::TAXI_LB,
             wb_ete: -1.0,
             wb_landing_fuel: 0.0,
             wb_excess: 0.0,
@@ -329,6 +427,9 @@ impl Default for State {
             wb_ramp: 0.0,
             wb_takeoff: 0.0,
             gps_sources: -1.0,
+            gps_solution: -1.0,
+            gps_recovery: 0.0,
+            gps_seen: false,
             fuel_range_nm: -1.0,
             fuel_economy: -1.0,
             fuel_endurance_hr: -1.0,

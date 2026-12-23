@@ -13,8 +13,12 @@
 //! passes it in a [`Sample`]. A lost sensor is NaN and drops only the
 //! messages that need it.
 
+mod messages;
+use crate::afcs::lateral::Mode;
 use crate::eis::limits::{self, Band};
 use crate::num::{max, min};
+use messages::List;
+pub use messages::{Faults, Message, Notice};
 
 /// Message level, in increasing order of urgency.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -113,10 +117,18 @@ pub enum Id {
     PfdFanFail,
     MfdFanFail,
     FlapsClimb,
+    ApMiscompare,
+    AltitudeSel,
+    NoAdcModes,
+    ApPfdAdc,
+    ApPfdAhrs,
+    RolMode,
+    HdgMode,
+    CourseSel,
 }
 
 /// Number of messages.
-pub const COUNT: usize = 29;
+pub const COUNT: usize = 37;
 
 impl Id {
     /// Every message, in table order.
@@ -150,6 +162,14 @@ impl Id {
         Id::PfdFanFail,
         Id::MfdFanFail,
         Id::FlapsClimb,
+        Id::ApMiscompare,
+        Id::AltitudeSel,
+        Id::NoAdcModes,
+        Id::ApPfdAdc,
+        Id::ApPfdAhrs,
+        Id::RolMode,
+        Id::HdgMode,
+        Id::CourseSel,
     ];
 
     /// Position in [`Id::ALL`] and [`TABLE`].
@@ -533,6 +553,86 @@ pub const TABLE: [Spec; COUNT] = [
         "Flaps not set for enroute climb.",
         "POH 3A-20"
     ),
+    row!(
+        ApMiscompare,
+        "AP MISCOMPARE",
+        [C],
+        Aural::None,
+        Chime,
+        true,
+        "Attitude disagreement. Autopilot unavailable.",
+        "11934-S57 pp. 7-8 and Garmin 190-02183-03 p. 503"
+    ),
+    row!(
+        AltitudeSel,
+        "ALTITUDE SEL",
+        [A],
+        Aural::None,
+        Aural::None,
+        true,
+        "Climbing away from selected altitude.",
+        "11934-S57 p. 9 and Garmin 190-02183-03 p. 504"
+    ),
+    row!(
+        NoAdcModes,
+        "NO ADC MODES",
+        [C],
+        Aural::None,
+        Chime,
+        true,
+        "Autopilot air data modes unavailable.",
+        "11934-S57 p. 9 and Garmin 190-02183-03 p. 503"
+    ),
+    row!(
+        ApPfdAdc,
+        "AP/PFD DIF ADC",
+        [C],
+        Aural::None,
+        Chime,
+        true,
+        "Autopilot and PFD using different ADCs.",
+        "Garmin 190-02183-03 p. 503"
+    ),
+    row!(
+        ApPfdAhrs,
+        "AP/PFD DIF AHRS",
+        [C],
+        Aural::None,
+        Chime,
+        true,
+        "Autopilot and PFD using different AHRSs.",
+        "11934-S57 p. 9 and Garmin 190-02183-03 p. 503"
+    ),
+    row!(
+        RolMode,
+        "ROL MODE",
+        [A],
+        Aural::None,
+        Aural::None,
+        true,
+        "Roll mode is active.",
+        "Garmin 190-02183-03 pp. 398 and 504"
+    ),
+    row!(
+        HdgMode,
+        "HDG MODE",
+        [A],
+        Aural::None,
+        Aural::None,
+        true,
+        "Heading mode active for extended period.",
+        "Garmin 190-02183-03 pp. 399 and 504"
+    ),
+    row!(
+        CourseSel,
+        "COURSE SEL",
+        [A],
+        Aural::None,
+        Aural::None,
+        true,
+        "Current track will not intercept selected course.",
+        "11934-S57 p. 10 and Garmin 190-02183-03 p. 504"
+    ),
 ];
 
 /// Seconds of climb with flaps out before FLAPS CLIMB. Estimate: about the
@@ -548,6 +648,15 @@ pub const CHIME_S: f64 = 1.0;
 /// flashing and no tone. The unit does this at power-up; the time is an
 /// estimate that covers the models' first samples.
 pub const POWER_UP_S: f64 = 0.5;
+
+/// Vertical guidance relative to the selected altitude.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Deviation {
+    /// Positive VS with a target below the aircraft.
+    Climb,
+    /// Negative VS with a target above the aircraft.
+    Descent,
+}
 
 /// One frame of measured conditions. Severity numbers are 0 off,
 /// 1 advisory, 2 caution, 3 warning; NaN marks a lost sensor.
@@ -593,18 +702,32 @@ pub struct Sample {
     pub heat_reqd: f64,
     /// Flap overspeed severity.
     pub overspeed: f64,
-    /// Stall warning system powered: 1 yes, 0 no.
-    pub stall_power: f64,
+    /// Pressure switch powered and healthy (1), or unavailable (0).
+    pub stall_available: f64,
     /// Parking brake severity.
     pub park: f64,
     /// Cooling fans powered, PFD then MFD: 1 yes, 0 no.
     pub fan: [f64; 2],
+    /// Receiver, data path, radio and transponder indications.
+    pub faults: Faults,
     /// Displays powered, PFD then MFD.
     pub display: [bool; 2],
     /// Engine speed, RPM.
     pub engine_rpm: f64,
     /// Flap position, percent.
     pub flap_pct: f64,
+    /// Two valid attitude sources disagree in pitch or bank.
+    pub ap_miscompare: bool,
+    /// A coupled vertical-speed command directed away from the altitude bug.
+    pub deviation: Option<Deviation>,
+    /// The coupled autopilot has lost its air data input and reverted to PIT.
+    pub no_adc_modes: bool,
+    /// Live sources differ between the AP and PFD, ADC then AHRS.
+    pub ap_pfd: [bool; 2],
+    /// An unchanged selection has reached the reminder threshold.
+    pub lateral_reminder: Option<Mode>,
+    /// Track will miss the armed course in ROL.
+    pub course_missed: bool,
     /// Vertical speed, feet per minute.
     pub fpm: f64,
 }
@@ -633,12 +756,19 @@ impl Default for Sample {
             heat_fail: 0.0,
             heat_reqd: 0.0,
             overspeed: 0.0,
-            stall_power: 1.0,
+            stall_available: 1.0,
             park: 0.0,
             fan: [1.0; 2],
+            faults: Faults::default(),
             display: [true; 2],
             engine_rpm: nan,
             flap_pct: nan,
+            ap_miscompare: false,
+            deviation: None,
+            no_adc_modes: false,
+            ap_pfd: [false; 2],
+            lateral_reminder: None,
+            course_missed: false,
             fpm: nan,
         }
     }
@@ -655,6 +785,8 @@ pub struct Entry {
     pub seq: u32,
     /// Acknowledged by the pilot.
     pub acked: bool,
+    /// Direction of the ALTITUDE SEL message in the Alerts window.
+    descent: bool,
 }
 
 impl Entry {
@@ -665,7 +797,11 @@ impl Entry {
 
     /// The Alerts window's sentence for this message at its level.
     pub fn sentence(&self) -> &'static str {
-        self.id.spec().sentence(self.level)
+        if self.id == Id::AltitudeSel && self.descent {
+            "Descending away from selected altitude."
+        } else {
+            self.id.spec().sentence(self.level)
+        }
     }
 }
 
@@ -675,6 +811,8 @@ pub enum Press {
     /// Acknowledged every unacknowledged message of this level. The Alerts
     /// window is open after it.
     Acknowledged(Level),
+    /// Acknowledged system messages without a CAS annunciation.
+    Messages,
     /// Opened or closed the Alerts window.
     Window(bool),
 }
@@ -702,10 +840,8 @@ pub struct Cas {
     pending: bool,
     /// Time the displays have had power, up to [`POWER_UP_S`].
     up_s: f64,
-    /// Message under the Alerts window's cursor. None is the first one.
-    selected: Option<Id>,
-    /// Alerts window open.
-    pub window: bool,
+    messages: Vec<Notice>,
+    lists: [List; 2],
     /// Double chimes started since the flight began.
     pub chimes: u64,
 }
@@ -722,8 +858,8 @@ impl Default for Cas {
             repeat_s: 0.0,
             pending: false,
             up_s: 0.0,
-            selected: None,
-            window: false,
+            messages: Vec::with_capacity(Message::ALL.len()),
+            lists: Default::default(),
             chimes: 0,
         }
     }
@@ -761,7 +897,7 @@ impl Cas {
         set(Id::CoLvlHigh, severity(s.co));
         set(
             Id::Stall,
-            (s.in_air && s.stall >= 0.5).then_some(Level::Warning),
+            (s.in_air && s.stall_available == 1.0 && s.stall >= 0.5).then_some(Level::Warning),
         );
         set(Id::BrakeTemp, severity(s.brake));
         set(Id::StartEngaged, severity(s.starter));
@@ -784,7 +920,7 @@ impl Cas {
         );
         set(
             Id::StallWarnFail,
-            (s.stall_power == 0.0).then_some(Level::Caution),
+            (s.stall_available == 0.0).then_some(Level::Caution),
         );
         set(Id::ParkBrake, severity(s.park));
         set(
@@ -807,6 +943,21 @@ impl Cas {
             Id::FlapsClimb,
             (self.climb_s >= CLIMB_FLAPS_S - 1.0e-6).then_some(Level::Advisory),
         );
+        set(Id::ApMiscompare, s.ap_miscompare.then_some(Level::Caution));
+        set(Id::AltitudeSel, s.deviation.map(|_| Level::Advisory));
+        set(Id::NoAdcModes, s.no_adc_modes.then_some(Level::Caution));
+        set(Id::ApPfdAdc, s.ap_pfd[0].then_some(Level::Caution));
+        set(Id::ApPfdAhrs, s.ap_pfd[1].then_some(Level::Caution));
+        set(Id::CourseSel, s.course_missed.then_some(Level::Advisory));
+        if let Some(mode) = s.lateral_reminder {
+            set(
+                match mode {
+                    Mode::Roll => Id::RolMode,
+                    Mode::Heading => Id::HdgMode,
+                },
+                Some(Level::Advisory),
+            );
+        }
         out
     }
 
@@ -823,7 +974,6 @@ impl Cas {
         }
         if !s.powered {
             levels = [None; COUNT];
-            self.window = false;
         }
         let starting = self.up_s < POWER_UP_S;
         self.up_s = if s.powered {
@@ -834,7 +984,11 @@ impl Cas {
         // A message that drops to a lower level moves to the top of its new
         // group and needs no new acknowledgement. One that rises leaves the
         // list with the cleared ones and comes back as a new message.
+        let descent = s.deviation == Some(Deviation::Descent);
         for e in &mut self.entries {
+            if e.id == Id::AltitudeSel {
+                e.descent = descent;
+            }
             if let Some(level) = levels[e.id.index()]
                 && level < e.level
             {
@@ -859,6 +1013,7 @@ impl Cas {
                 level,
                 seq: self.seq,
                 acked: starting,
+                descent: id == Id::AltitudeSel && descent,
             });
             chime |= !starting
                 && matches!(
@@ -866,7 +1021,7 @@ impl Cas {
                     Aural::Chime | Aural::Repeat
                 );
         }
-        self.window &= !self.entries.is_empty();
+        self.update_messages(s.powered, starting, s.faults);
         self.sort();
         let repeating = self
             .entries
@@ -892,6 +1047,17 @@ impl Cas {
             return true;
         }
         false
+    }
+
+    /// Share the existing sound channel with the optional annunciator
+    /// test. A real alert always gets the next free slot. The test
+    /// never acknowledges an entry, creates one or resets its repeat.
+    pub fn reserve_test_chime(&mut self) -> bool {
+        if self.pending || self.cool_s > 1.0e-9 || self.pending_level() == Some(Level::Warning) {
+            return false;
+        }
+        self.cool_s = CHIME_S;
+        true
     }
 
     fn sort(&mut self) {
@@ -939,48 +1105,9 @@ impl Cas {
     pub fn softkey(&self) -> (&'static str, Option<Level>, bool) {
         match self.pending_level() {
             Some(level) => (level.word(), Some(level), self.flash_on()),
-            None => ("ALERTS", None, !self.entries.is_empty()),
+            None if self.message_pending() => ("MESSAGE", None, self.flash_on()),
+            None => ("ALERTS", None, self.has_alerts()),
         }
-    }
-
-    /// Press the ALERTS softkey: acknowledge the most urgent unacknowledged
-    /// level and open the window on its newest message, or with nothing to
-    /// acknowledge open or close the window. A window already open stays open
-    /// and keeps its cursor while there is something to acknowledge. The
-    /// window only opens on a list with messages.
-    pub fn press(&mut self) -> Press {
-        if let Some(level) = self.pending_level() {
-            if !self.window {
-                let new = self.entries.iter().find(|e| !e.acked);
-                self.selected = new.map(|e| e.id);
-            }
-            for e in self.entries.iter_mut().filter(|e| e.level == level) {
-                e.acked = true;
-            }
-            self.sort();
-            self.window = true;
-            Press::Acknowledged(level)
-        } else {
-            self.window = !self.window && !self.entries.is_empty();
-            self.selected = None;
-            Press::Window(self.window)
-        }
-    }
-
-    /// Line under the Alerts window's cursor. It stays with its message as
-    /// the list changes and returns to the top when that message clears.
-    pub fn cursor(&self) -> usize {
-        self.entries
-            .iter()
-            .position(|e| Some(e.id) == self.selected)
-            .unwrap_or(0)
-    }
-
-    /// Move the Alerts window's cursor, down the list for a positive step.
-    pub fn scroll(&mut self, step: i32) {
-        let last = self.entries.len().saturating_sub(1);
-        let to = self.cursor().saturating_add_signed(step as isize).min(last);
-        self.selected = self.entries.get(to).map(|e| e.id);
     }
 
     /// Toggle the practice fault for a message at its highest level.
