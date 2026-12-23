@@ -1,4 +1,5 @@
 """Exercise the governor card against synthetic data. No X-Plane connection."""
+import copy
 import math
 from pathlib import Path
 import sys
@@ -80,11 +81,80 @@ class Fixture:
 
 
 class FaultCard(unittest.TestCase):
-    def execute(self, api):
-        log = dict(version=118, trace=[])
+    def test_current_pause_requires_complete_ownership_before_pulse(self):
+        keys = ("active", "coupled", "prop_override", "throttle_override")
+        for missing in (None, *keys):
+            with self.subTest(missing=missing):
+                api = Fixture()
+                api.s.update(version=138, **dict.fromkeys(keys, 1))
+                log = dict(version=138, trace=[])
+                if missing is None:
+                    card.sample(api, log, "entry")
+                    card.sample(api, log, "exit")
+                else:
+                    api.s[missing] = 0
+                    with self.assertRaisesRegex(RuntimeError, "control ownership"):
+                        card.run(api, log)
+                self.assertEqual(api.writes, [])
+
+    def test_trial_must_match_before_the_fault(self):
+        api = Fixture()
+        trial = "Aircraft/SR20 G6 Field Trials/test/SR20_G6.acf"
+        log = dict(version=118, acf=trial, trace=[])
+        with self.assertRaisesRegex(RuntimeError, "Wrong aircraft"):
+            card.run(api, log)
+        self.assertEqual(api.writes, [])
+        with patch.object(api, "get_raw", return_value=trial.encode()), patch.object(card.t.time, "sleep"):
+            card.run(api, log)
+        self.assertTrue(log["clear_verified"] and log["pause_verified"])
+
+    def execute(self, api, *, observe=False):
+        log = dict(version=118, trace=[], observe_return=observe)
         with patch.object(card.t.time, "sleep"):
             card.run(api, log)
         return log
+
+    def test_return_observation_keeps_the_same_pulse(self):
+        short, long = Fixture(), Fixture()
+        a, b = self.execute(short), self.execute(long, observe=True)
+        self.assertEqual(short.writes, long.writes)
+        self.assertEqual(a["trace"][:-1], b["trace"][:len(a["trace"])-1])
+        self.assertNotIn("recovery", a)
+        self.assertEqual(b["recovery"], card.recovery(b))
+        self.assertGreater(b["recovery"]["held_s"], 5.)
+        self.assertLess(b["recovery"]["settled_s"], .11)
+        self.assertTrue(b["pause_verified"] and b["clear_verified"])
+
+    def test_late_drift_and_bad_recovery_records(self):
+        src = self.execute(Fixture(), observe=True)
+        for key, value in (("rpm", 2489), ("blade_deg", 17.11), ("command", 17.11)):
+            with self.subTest(key=key):
+                data = copy.deepcopy(src)
+                data["trace"][-20][key] = value
+                self.assertIsNone(card.recovery(data)["settled_s"])
+        for key, value in (("time", 1), ("fault", 1), ("coarse", 6), ("prop_override", 0), ("cht", 230),
+                           ("engine_rpm", 2498), ("blade_deg", float("nan"))):
+            with self.subTest(key=key):
+                data = copy.deepcopy(src)
+                data["trace"][-10][key] = value
+                with self.assertRaises(RuntimeError):
+                    card.recovery(data)
+
+    def test_recurrent_indication_still_pauses_and_clears(self):
+        api = Fixture()
+        read = api.get_batch
+
+        def recurrence(refs):
+            row = read(refs)
+            if api.s["time"] > 107.:
+                row[card.READS["fault"]] = 1
+            return row
+
+        api.get_batch = recurrence
+        with self.assertRaisesRegex(RuntimeError, "Recurring"):
+            self.execute(api, observe=True)
+        self.assertEqual(api.writes, [6, 0])
+        self.assertEqual((api.s["coarse"], api.s["paused"]), (0, 1))
 
     def test_normal_and_clear_retry(self):
         for failure in (None, "clear_once"):

@@ -11,6 +11,8 @@ discard the test flight. Never use this card on an ordinary pilot session.
 from __future__ import annotations
 
 import argparse
+import hashlib
+from itertools import groupby, pairwise
 import json
 import math
 from pathlib import Path
@@ -18,7 +20,7 @@ import threading
 import time
 
 import trial as t
-from lifecycle import ACF, verify_aircraft
+from lifecycle import ACF, owner, verify_aircraft
 from release import VERSION
 
 
@@ -56,6 +58,11 @@ def sample(api, log, phase):
     s["engine_rpm"] = s["tach_rad_s"] * 30 / math.pi
     require(all(math.isfinite(v) for v in s.values()), "Nonfinite readback")
     log["trace"].append(dict(phase=phase, **s))
+    validate(log, phase, s)
+    return s
+
+
+def validate(log, phase, s):
     initial = log["trace"][0]
     paused = phase in ("entry", "exit")
     require(s["paused"] == int(paused) and s["running"] == s["servos"] == 1, "Flight state changed")
@@ -66,12 +73,14 @@ def sample(api, log, phase):
     if phase == "pulse":
         require(s["active"] == 1 and s["coarse"] == 6 and s["fault"] in (0, 1),
                 "Unexpected governor state during pulse")
-        return s
+        return
+    require(0 < s["cht"] < 220 and s["fault"] in (0, 1), "Invalid CHT or governor indication")
     require(s["version"] == log["version"] and s["enabled"] == s["aircraft_match"] == s["state_ok"] == 1,
             "Field aircraft, version or state mismatch")
     require(s["path_override"] == s["replay"] == s["coarse"] == s["fine"] == s["pump"] == 0,
             "Existing failure, replay or override")
-    require(all(s[k] == int(not paused) for k in ("active", "prop_override", "throttle_override", "coupled")),
+    expected = owner(log["version"], paused, s["enabled"])
+    require(all(s[k] == expected for k in ("active", "prop_override", "throttle_override", "coupled")),
             "Unexpected plugin or control ownership")
     require(t.mode_ok(s, False) and abs(s["bank"]) < 3 and abs(s["fpm"]) < 300
             and 105 < s["kias"] < 155 and abs(s["flaps"]) < .01, "Requires stable clean HDG/ALT cruise")
@@ -86,7 +95,43 @@ def sample(api, log, phase):
     if phase != "recovery":
         require(s["fault"] == 0 and abs(s["engine_rpm"]-2500) < 20
                 and s["maximum"]-s["blade_deg"] > 4, "Unstable governor or too little coarse travel")
-    return s
+
+
+def recovery(log):
+    """Measure sustained return from the pre-pulse baseline. Do not change the pulse."""
+    trace = log["trace"]
+    phases = [(key, list(rows)) for key, rows in groupby(trace, lambda r: r["phase"])]
+    require([p for p, _ in phases] == ["entry", "resume", "baseline", "pulse", "recovery", "exit"]
+            and all(len(phases[i][1]) == 1 for i in (0, 1, 2, -1)), "Incomplete pulse profile")
+    baseline, pulse_rows, rows = trace[2], phases[3][1], phases[4][1]
+    require(log["observe_return"] and log["pause_verified"] and log["clear_verified"] and not log["watchdog"]
+            and 0 < baseline["time"]-trace[0]["time"] < 2
+            and abs(baseline["command"]-baseline["blade_deg"]) < .1
+            and pulse_rows[-1]["fault"] == 1 and pulse_rows[-1]["command"] > baseline["command"]+.1
+            and pulse_rows[-1]["time"]-baseline["time"] < .15, "Pulse or cleanup not verified")
+    for s in trace:
+        keys = QUICK if s["phase"] == "pulse" else READS
+        require(all(math.isfinite(s[k]) for k in keys) and s["engine_rpm"] == s["tach_rad_s"]*30/math.pi,
+                "Invalid readback")
+        validate(log, s["phase"], s)
+    start = baseline["time"]
+    require(6. <= rows[-1]["time"]-start < 6.21
+            and all(0 < b["time"]-a["time"] <= .21 for a, b in pairwise(trace[2:-1])),
+            "Incomplete recovery timing")
+    first = next((i for i, r in enumerate(rows) if r["fault"] == 0), None)
+    require(first is not None and all(s["fault"] == 0 for s in rows[first:]), "Recurring coarse indication")
+
+    def settled(r):
+        return (r["fault"] == 0 and abs(r["engine_rpm"]-2500) <= 10 and abs(r["rpm"]-2500) <= 10
+                and abs(r["blade_deg"]-baseline["blade_deg"]) <= .1 and abs(r["command"]-r["blade_deg"]) <= .1)
+
+    i = 1+max((k for k, r in enumerate(rows) if not settled(r)), default=-1)
+    duration = 0. if i == len(rows) else rows[-1]["time"]-rows[i]["time"]
+    return dict(samples=len(rows), elapsed_s=rows[-1]["time"]-start, clear_s=rows[first]["time"]-start,
+                min_rpm=min(r["engine_rpm"] for r in rows), max_rpm=max(r["engine_rpm"] for r in rows),
+                settled_s=rows[i]["time"]-start if duration >= 2. else None, held_s=duration,
+                final_rpm=rows[-1]["engine_rpm"], final_indicated=rows[-1]["rpm"],
+                blade_change_deg=rows[-1]["blade_deg"]-baseline["blade_deg"])
 
 
 def clear_fault(api, log):
@@ -138,15 +183,16 @@ def pulse(api, log, baseline):
 
 def run(api, log):
     api.refresh_catalogs()
+    acf = log.setdefault("acf", t.PATH)
     api.require_datarefs([ACF, *READS.values()])
     require(all("sim/operation/pause_"+name in api.commands for name in ("on", "off")),
             "Pause commands unavailable")
-    verify_aircraft(api)
+    verify_aircraft(api, acf)
     initial = sample(api, log, "entry")
     try:
         t.pause(api, False, 3)
         sample(api, log, "resume")
-        verify_aircraft(api)
+        verify_aircraft(api, acf)
         baseline = sample(api, log, "baseline")
         require(0 < baseline["time"]-initial["time"] < 2, "Stalled or accelerated simulator")
         require(abs(baseline["command"]-baseline["blade_deg"]) < .1, "Blade pitch not settled")
@@ -159,6 +205,14 @@ def run(api, log):
             if (elapsed > .5 and s["fault"] == 0 and abs(s["engine_rpm"]-2500) < 15
                     and abs(s["blade_deg"]-baseline["blade_deg"]) < .25):
                 break
+        if log.get("observe_return"):
+            # Observe only after the original early return and verified clear.
+            # Keep the injection, watchdog and first recovery deadline unchanged.
+            deadline = time.monotonic()+8
+            while s["time"]-baseline["time"] < 6.:
+                require(time.monotonic() < deadline, "Return observation timeout")
+                s = sample(api, log, "recovery")
+                require(s["fault"] == 0, "Recurring coarse indication")
     finally:
         try:
             t.pause(api, True, 3)
@@ -166,13 +220,15 @@ def run(api, log):
         finally:
             if "clear_verified" in log and (not log["clear_verified"] or api.get_scalar(COARSE) != 0):
                 clear_fault(api, log)
-    verify_aircraft(api)
+    verify_aircraft(api, acf)
     sample(api, log, "exit")
     rows = [s for s in log["trace"] if s["phase"] in ("pulse", "recovery")]
     delta = max(s["blade_deg"] for s in rows)-baseline["blade_deg"]
     drop = baseline["engine_rpm"]-min(s["engine_rpm"] for s in rows)
     log.update(peak_coarse_delta_deg=delta, peak_rpm_drop=drop)
     require(delta > .05 and drop > 1, "No resolved physical blade increase and RPM drop")
+    if log.get("observe_return"):
+        log["recovery"] = recovery(log)
     log["status"] = "observations_only"
 
 
@@ -180,10 +236,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--version", type=int, default=VERSION)
+    parser.add_argument("--acf", default=t.PATH, help="Exact relative aircraft path verified before the pulse")
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--observe-return", action="store_true",
+                        help="On a separate trial only, extend observation to six seconds from baseline")
     args = parser.parse_args()
+    if args.observe_return and (args.version < 138 or not t.field_trial(args.acf, args.version)):
+        parser.error("The extended observation requires a separate 1.38 or newer trial")
     args.out.mkdir(parents=True, exist_ok=True)
-    log = dict(version=args.version, refs=READS, trace=[], status="incomplete", pause_verified=False)
+    log = dict(version=args.version, acf=args.acf, refs=READS, trace=[], status="incomplete", pause_verified=False)
+    log.update(observe_return=args.observe_return, script_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
     with (args.out/"engine_fault.json").open("x", encoding="utf-8") as stream:
         try:
             with t.XPlaneApi(args.port, timeout=1, workers=12) as api:

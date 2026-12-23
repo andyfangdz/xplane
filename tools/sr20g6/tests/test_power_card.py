@@ -55,6 +55,30 @@ class PowerCardTests(unittest.TestCase):
             card.run(api, arguments(), log)
         return log
 
+    def test_trial_keeps_engine_output_independent_from_the_display(self):
+        path = "Aircraft/SR20 G6 Field Trials/{}/SR20_G6.acf"
+        self.assertEqual(card.measurements(card.t.PATH, 122), card.STATE)
+        self.assertNotIn("eis_power_estimated", card.measurements(path.format("u139a"), 139))
+        self.assertIn("eis_power_estimated", card.measurements(path.format("u139b"), 139))
+        state = dict(servos=1, running=1, kias=122., engine_rpm=2500., eis_map_inhg=23.,
+                     gph=11., eis_power_pct=65., shaft_pct=62., eis_power_estimated=1)
+        log = {name+suffix: state.copy() for name in ("state", "state_running", "state_strip", "state_engine")
+               for suffix in ("", "_after")}
+        card.check_meter(log)
+        log["state_engine_after"]["eis_power_estimated"] = 0
+        with self.assertRaises(RuntimeError):
+            card.check_meter(log)
+        log["state_engine_after"] = dict(state, eis_power_pct=64.9)
+        with self.assertRaises(RuntimeError):
+            card.check_meter(log)
+        for s in log.values():
+            del s["eis_power_estimated"]
+        with self.assertRaises(RuntimeError):
+            card.check_meter(log)
+        for s in log.values():
+            s["eis_power_pct"] = 62.
+        card.check_meter(log)
+
     def test_both_displays_are_pictured_and_put_back(self):
         api = Fixture()
         seen = []
