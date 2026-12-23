@@ -3,8 +3,10 @@
 `run` flies the selected cards one at a time through trial.py in a dedicated
 Field session. `report` merges one or more result folders into a table.
 
-Cards marked "fit" may be used to choose flight-model constants. Cards marked
-"hold" are never used for fitting. They show whether a fit generalises.
+The historical "fit" and "hold" labels are retained for comparison. Some
+hold cases informed later tuning. The separate "coverage" group adds the
+other standard-day cruise rows and the remaining interior ISA climb rows.
+The default "all" still selects the 31 original regression flights.
 A card flown with --set is a tuning diagnostic and is reported separately.
 """
 from __future__ import annotations
@@ -65,8 +67,30 @@ CARDS = [
     cruise(6000, 23.4, rpm=2700, isa=30),
     climb(2000, 3150, isa=20), climb(10000, 2600, isa=-15),
 ]
-BY_NAME = {c["name"]: c for c in CARDS}
-assert len(BY_NAME) == len(CARDS)
+def standard_day():
+    for r in t.rows("cruise"):
+        if r["isa_delta_c"] == 0:
+            yield cruise(int(r["pa_ft"]),r["map_inhg"],int(r["rpm"]),group="coverage")
+    # A moving climb window needs a tabulated reference on both sides
+    # of the target. Leave the end rows to a separate one-sided test.
+    climbs = [r for r in t.rows("climb") if r["oat_c"] == "ISA"]
+    for r in climbs:
+        mass, flaps = int(r["weight_lb"]), int(r["flaps_pct"])
+        levels = [s["pa_ft"] for s in climbs if s["weight_lb"] == mass and s["flaps_pct"] == flaps]
+        if min(levels) < r["pa_ft"] < max(levels):
+            yield climb(int(r["pa_ft"]),mass,flaps,group="coverage")
+
+
+ORIGINAL = {c["name"] for c in CARDS}
+COVERAGE = [c for c in standard_day() if c["name"] not in ORIGINAL]
+BY_NAME = {c["name"]: c for c in CARDS+COVERAGE}
+assert len(BY_NAME) == len(CARDS)+len(COVERAGE)
+
+
+def group_cards(group):
+    if group == "coverage":
+        return COVERAGE
+    return [c for c in CARDS if group in ("all",c["group"])]
 
 
 def density(pa_ft, oat_c):
@@ -97,7 +121,7 @@ def summarise(folder, card=None):
                group=card["group"] if card else BY_NAME.get(folder.name.split("__")[0], {}).get("group"),
                status=log["status"], folder=str(folder), error=log.get("error"),
                rejections=log.get("measurement_rejections"), settings=log.get("settings"),
-               tunables=log.get("tunables"), version=log["args"].get("version"),
+               tunables=log.get("tunables"), version=log["args"].get("version"), acf=log.get("acf"),
                seconds=round(log.get("finished", 0) - log.get("started", 0)))
     if row["settings"]:
         row["changes"] = {name.rsplit("/", 1)[-1]: value for name, value in row["settings"].items()
@@ -156,9 +180,13 @@ def table(rows):
                      f"{r['delta']:+.1f} {unit} | {power} | {r['eta']:.3f} | {r['cl']:.3f} | {r['cd']:.4f} | "
                      f"{r['cl'] / r['cd']:.2f} |" + (f" {r['rejections']}" if not accepted(r) else "")
                      + (f" {json.dumps(r['changes'])}" if r.get("changes") else ""))
-    for group in ("fit", "hold"):
+    if len({(r.get("version"),r.get("acf")) for r in rows if accepted(r)}) > 1:
+        lines.append("Mixed versions or aircraft paths. Report each build separately for error statistics.")
+        return "\n".join(lines)
+    for group in ("fit", "hold", "coverage"):
         for metric, unit in (("ktas", "kt"), ("fpm", "fpm")):
-            errors = [r["delta"] for r in rows if accepted(r) and r.get("group") == group and r.get("metric") == metric]
+            errors = [r["delta"] for r in rows if accepted(r) and not r.get("settings")
+                      and r.get("group") == group and r.get("metric") == metric]
             if errors:
                 rms = math.sqrt(statistics.fmean(e * e for e in errors))
                 lines.append(f"{group} {metric}: n={len(errors)} mean {statistics.fmean(errors):+.1f} {unit}, "
@@ -168,7 +196,7 @@ def table(rows):
 
 def run(args):
     names = [n for n in (args.cards.split(",") if args.cards else
-                         [c["name"] for c in CARDS if args.group in ("all", c["group"])])]
+                         [c["name"] for c in group_cards(args.group)])]
     unknown = [n for n in names if n not in BY_NAME]
     if unknown:
         raise SystemExit(f"Unknown cards {unknown}. Known: {sorted(BY_NAME)}")
@@ -217,15 +245,17 @@ def run(args):
 
 
 def report(args):
-    best = {}
+    best, attempts = {}, []
     for folder in args.folders:
         for path in sorted(folder.glob("*/trial.json"), key=lambda p: p.stat().st_mtime):
             row = summarise(path.parent)
-            key = (row["name"], json.dumps(row.get("settings"), sort_keys=True))
+            attempts.append(row)
+            key = (row["name"],row.get("version"),row.get("acf"),json.dumps(row.get("settings"), sort_keys=True))
             if key not in best or accepted(row) or not accepted(best[key]):
                 best[key] = row
-    order = {c["name"]: i for i, c in enumerate(CARDS)}
-    rows = sorted(best.values(), key=lambda r: (order.get(r["name"], 99), str(r.get("settings"))))
+    order = {c["name"]: i for i, c in enumerate(CARDS+COVERAGE)}
+    rows = sorted(attempts if getattr(args,"attempts",False) else best.values(),
+                  key=lambda r: (order.get(r["name"], 99), str(r.get("settings"))))
     if args.json:
         args.json.write_text(json.dumps(rows, indent=1), encoding="utf-8", newline="\n")
     print(table(rows))
@@ -237,7 +267,7 @@ def main():
     fly = sub.add_parser("run")
     fly.add_argument("--port", type=int, required=True)
     fly.add_argument("--out", type=Path, required=True)
-    fly.add_argument("--group", choices=["fit", "hold", "all"], default="all")
+    fly.add_argument("--group", choices=["fit", "hold", "all", "coverage"], default="all")
     fly.add_argument("--cards", help="Comma-separated card names instead of a group")
     fly.add_argument("--budget-min", type=float, default=36., help="Stop starting cards near the session limit")
     fly.add_argument("--deadline", type=float, help="Unix time of the session limit, shared by a job's steps")
@@ -248,10 +278,12 @@ def main():
     show = sub.add_parser("report")
     show.add_argument("folders", type=Path, nargs="+")
     show.add_argument("--json", type=Path)
-    sub.add_parser("list")
+    show.add_argument("--attempts",action="store_true",help="Retain all repetitions and rejected attempts")
+    listing = sub.add_parser("list")
+    listing.add_argument("--group", choices=["fit","hold","all","coverage"], default="all")
     args = parser.parse_args()
     if args.action == "list":
-        for card in CARDS:
+        for card in group_cards(args.group):
             print(card["name"], card["group"], *card["argv"])
         return 0
     return run(args) if args.action == "run" else report(args)

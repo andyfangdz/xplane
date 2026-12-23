@@ -5,7 +5,7 @@ from pathlib import Path
 import time
 
 from trial import XPlaneApi, PATH, MOD, POS, PAUSED, REFS, load, pause
-from lifecycle import verify_aircraft
+from lifecycle import field_path, verify_aircraft
 from release import VERSION
 
 
@@ -79,7 +79,7 @@ def switches(api, result):
 def check(api, args, result):
     # Same known runway-start scene as the rendering harness.
     result["request"] = {"data": {
-        "aircraft": {"path": PATH}, "runway_start": {"airport_id": "KCDW", "runway": "22"},
+        "aircraft": {"path": field_path(args.acf, args.version)}, "runway_start": {"airport_id": "KCDW", "runway": "22"},
         "engine_status": {"all_engines": {"running": False}}, "ai_aircraft": [],
         "local_time": {"day_of_year": 150, "time_in_24_hours": 14},
         "weather": {"definition": "vfr_few_clouds", "vertical_speed_in_thermal_in_feet_per_minute": 0,
@@ -87,7 +87,7 @@ def check(api, args, result):
                     "terrain_state": "dry", "variation_across_region_percentage": 0,
                     "evolution_over_time_enum": "static"}}}
     load(api, args, result)
-    verify_aircraft(api)
+    verify_aircraft(api, args.acf)
     parts = "sim/flightmodel/parts/tire_"
     gear = "sim/flightmodel2/gear/"
     refs = {name: MOD + name for name in ("active", "state_ok", "parked", "coupled", "oil_qt",
@@ -127,7 +127,7 @@ def check(api, args, result):
         else:
             raise RuntimeError("Parked scene timeout")
         result["before"] = s
-        if (s["active"] != 1 or s["version"] != VERSION or s["state_ok"] != 1 or s["running"][0] or
+        if (s["active"] != 1 or s["version"] != args.version or s["state_ok"] != 1 or s["running"][0] or
                 s["coupled"] or s["rpm"] > 1 or s["speed_mps"] > .25 or
                 s["throttle_override"] or s["prop_override"]):
             raise RuntimeError("Engine, wheel or control state unexpected")
@@ -135,7 +135,7 @@ def check(api, args, result):
             "track": abs(s["x_m"][1]-s["x_m"][2]),
             "wheelbase": abs(s["z_m"][0] - (s["z_m"][1]+s["z_m"][2])/2)}
         if args.top_up:
-            verify_aircraft(api)
+            verify_aircraft(api, args.acf)
             api.command(MOD + "top_up", .2)
             time.sleep(.7)
             after = result["after"] = read()
@@ -158,9 +158,11 @@ if __name__ == "__main__":
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--top-up", action="store_true", help="Replenish oil on a disposable test copy")
     parser.add_argument("--switches", action="store_true", help="Check pump and flap controls on the ground")
+    parser.add_argument("--acf", default=PATH)
+    parser.add_argument("--version", type=int, default=VERSION)
     args = parser.parse_args()
     args.baseline = False
-    args.out.mkdir(parents=True)
+    args.out.mkdir(parents=True, exist_ok=True)
     log = dict(status="incomplete")
     try:
         with XPlaneApi(args.port, timeout=90, workers=6) as api:

@@ -18,7 +18,7 @@ from release import VERSION
 E2 = "sim/cockpit2/electrical/"
 FAIL = "sim/operation/failures/"
 NATIVE = {
-    "paused": t.PAUSED, "running": t.REFS["running"], "speed": t.POS + "groundspeed",
+    "time": t.REFS["time"], "paused": t.PAUSED, "running": t.REFS["running"], "speed": t.POS + "groundspeed",
     "bus_v": E2 + "bus_volts", "battery": E2 + "battery_on", "generator": E2 + "generator_on",
     "avionics": "sim/cockpit2/switches/avionics_power_on",
     "nav_lamp": "sim/flightmodel2/lights/nav_lights_brightness_ratio",
@@ -57,7 +57,7 @@ COLD = {
     # POH 4-9 preflight: BAT 2 on, essential bus 23 to 25 V, nothing else alive.
     "bat2": [("ess_volts", 23, 25), ("m1_volts", *OFF), ("m2_volts", *OFF), ("bus_ess1_volts", 23, 25),
              ("bus_main1_volts", *OFF), ("bus_noness_volts", *OFF), ("backup", 2, 2), ("source_mask", 16, 16),
-             ("bat2_relay", 1, 1), ("bat1_relay", 0, 0), ("bat2_minutes", 30, 120), ("bat2_amps", -12, -2),
+             ("bat2_relay", 1, 1), ("bat1_relay", 0, 0), ("bat2_minutes", 30, 32), ("bat2_amps", -12, -2),
              ("bus_v[0]", -.01, 1), ("bus_v[1]", -.01, 1), ("bus_v[2]", 18, 26), ("flap_light", 0, 0)],
     "both": [("m1_volts", 23.3, 26), ("m1_volts-m2_volts", *DIODE), ("ess_volts", 23, 25.3),
              ("backup", 1, 1), ("source_mask", 24, 24), ("bat1_relay", 1, 1), ("bat1_amps", -40, -3),
@@ -94,7 +94,7 @@ COLD = {
     "reset": [("cb_strobe_open", 0, 0), ("short_strobe", 0, 0), ("breakers_open", 0, 0)],
     "bat2_only": [("ess_volts", 22.8, 25), ("m1_volts", *OFF), ("m2_volts", *OFF), ("backup", 2, 2),
                   ("source_mask", 16, 16), ("bus_v[0]", -.01, 1), ("bus_v[1]", -.01, 1), ("bus_v[2]", 18, 26)],
-    "bat2_loaded": [("ess_volts", 22.8, 25), ("backup", 2, 2), ("bat2_minutes", 30, 120), ("flap_light", 0, 0),
+    "bat2_loaded": [("ess_volts", 22.8, 25), ("backup", 2, 2), ("bat2_amps", -12, -2), ("flap_light", 0, 0),
                     ("bus_v[0]", -.01, 1), ("bus_v[2]", 18, 26)],
     "restored": [("m1_volts", *OFF), ("ess_volts", *OFF), ("backup", 3, 3), ("breakers_open", 0, 0),
                  ("fail_nav", 0, 0), ("fail_bus1", 0, 0), ("fail_bus3", 0, 0)],
@@ -157,6 +157,26 @@ def judge(table, samples):
     return errors
 
 
+def sensor_limits():
+    """Loads and native failure states follow the two independent ADAHRS feeds."""
+    result = {}
+    for label, feeds in {
+        "dark": (False, False), "bat2": (True, False), "both": (True, True),
+        "nav_on": (True, True), "avionics_open": (True, True), "bat1_only": (True, True),
+        "ess_power_open": (False, True), "ess_power_closed": (True, True),
+        "ground": (True, True), "bat2_only": (True, False), "bat2_loaded": (True, False),
+        "restored": (False, False),
+    }.items():
+        rows = result[label] = []
+        for i, fed in enumerate(feeds, 1):
+            # Do not leave failures set with both buses off.
+            state = 6 if any(feeds) and not fed else 0
+            rows.extend((name+str(i), state, state) for name in ("adc", "ahrs"))
+            rows.append(("sensor_amps"+str(i), .01, 5.) if fed
+                        else ("sensor_amps"+str(i), -.001, .001))
+    return result
+
+
 def trends(samples, engine):
     """Checks that compare two samples."""
     errors = []
@@ -174,6 +194,16 @@ def trends(samples, engine):
              s["nav_open"]["bat1_minutes"] > max(s["nav_on"]["bat1_minutes"], s["nav_closed"]["bat1_minutes"]))
         need("the avionics add to the BAT 1 discharge", s["meter_test"]["bat1_amps"] < s["bat1_only"]["bat1_amps"] - .5)
         need("BAT 2 charge falls under load", s["bat2_loaded"]["bat2_charge_pct"] < s["bat2_only"]["bat2_charge_pct"])
+        # The full-charge limit belongs at initial switch-on. After the
+        # switching sequence, check that the remaining estimate reflects
+        # the actual charge and counts down while the load stays constant.
+        first, last = s["bat2_only"], s["bat2_loaded"]
+        elapsed = last["time"] - first["time"]
+        spent = 60 * (first["bat2_minutes"] - last["bat2_minutes"])
+        need("BAT 2 reserve tracks charge", all(
+            0 < r["bat2_charge_pct"] <= 100 and 30 <= 100 * r["bat2_minutes"] / r["bat2_charge_pct"] <= 32
+            for r in (first, last)))
+        need("BAT 2 reserve counts down in simulator time", elapsed >= 6 and .85*elapsed <= spent <= 1.15*elapsed)
         need("the PFD keeps drawing on BAT 2", s["bat2_loaded"]["eis_pfd_draws"] > s["bat2_only"]["eis_pfd_draws"])
         need("ground power charges BAT 1", s["ground_later"]["bat1_charge_pct"] > s["ground"]["bat1_charge_pct"])
     return errors
@@ -190,6 +220,7 @@ class Card:
     def __init__(self, api, args, log):
         self.api, self.args, self.log, self.start = api, args, log, time.monotonic()
         self.samples = log["samples"] = {}
+        self.refs = REFS
 
     def verify(self):
         raw = self.api.get_raw("sim/aircraft/view/acf_relative_path")
@@ -205,8 +236,8 @@ class Card:
 
     def read(self, label, delay=1.5):
         time.sleep(delay)
-        raw = self.api.get_batch(REFS.values())
-        s = {key: raw[ref][:4] if isinstance(raw[ref], list) else raw[ref] for key, ref in REFS.items()}
+        raw = self.api.get_batch(self.refs.values())
+        s = {key: raw[ref][:4] if isinstance(raw[ref], list) else raw[ref] for key, ref in self.refs.items()}
         s["wall_s"] = round(time.monotonic() - self.start, 2)
         self.samples[label] = s
         if (s["version"] != self.args.version or not s["enabled"] or not s["aircraft_match"] or s["paused"]
@@ -382,18 +413,28 @@ def main():
     parser.add_argument("--version", type=int, default=VERSION)
     parser.add_argument("--acf", default=t.PATH, help="Aircraft file relative to the simulator root")
     parser.add_argument("--engine", action="store_true", help="Alternator checks with the engine running")
+    parser.add_argument("--check-sensors", action="store_true", help="Check each ADAHRS in the cold drill")
     parser.add_argument("--shots", type=Path, help="X-Plane root, for pictures of the Systems and breaker windows")
     args = parser.parse_args()
+    if args.check_sensors and (args.engine or args.version < 139):
+        parser.error("--check-sensors needs the 1.39F or newer cold test")
+    refs = REFS.copy()
+    if args.check_sensors:
+        for i, suffix in ((1, ""), (2, "_2")):
+            refs["adc"+str(i)] = FAIL + "rel_adc_comp" + suffix
+            refs["ahrs"+str(i)] = FAIL + "rel_g_arthorz" + suffix
+            refs["sensor_amps"+str(i)] = t.MOD + f"cb_adahrs{i}_amps"
     args.baseline = False
     args.out.mkdir(parents=True)
-    log = dict(status="incomplete", version=args.version, engine=args.engine, datarefs=REFS,
+    log = dict(status="incomplete", version=args.version, engine=args.engine, datarefs=refs,
                request=scene(args.acf, args.engine), errors=[])
     try:
         with t.XPlaneApi(args.port, timeout=90, workers=12) as api:
             t.load(api, args, log)
             card = Card(api, args, log)
+            card.refs = refs
             card.verify()
-            api.require_datarefs(REFS.values())
+            api.require_datarefs(refs.values())
             if set(COMMANDS).difference(api.commands):
                 raise RuntimeError(f"Missing commands {sorted(set(COMMANDS).difference(api.commands))}")
             if args.engine:
@@ -407,6 +448,8 @@ def main():
                 restore(card)
             table = ENGINE if args.engine else COLD
             log["errors"] = judge(table, card.samples) + trends(card.samples, args.engine) + log["restore_errors"]
+            if args.check_sensors:
+                log["errors"].extend(judge(sensor_limits(), card.samples))
             log["status"] = "fail" if log["errors"] else "pass"
             # Stretches the plugin sat out (a hitch over a second). The network must survive them.
             log["interruptions"] = max(s["electrics_interruptions"] for s in card.samples.values())

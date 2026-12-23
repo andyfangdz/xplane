@@ -19,8 +19,21 @@ class Cards(unittest.TestCase):
         # A fit card may not be a hold card under another name.
         self.assertEqual(len({tuple(c["argv"]) for c in matrix.CARDS}), 31)
 
+    def test_extra_rows_do_not_change_the_original_scores(self):
+        self.assertEqual(matrix.group_cards("all"),matrix.CARDS)
+        self.assertEqual(len(matrix.group_cards("fit")),10)
+        self.assertEqual(len(matrix.group_cards("hold")),21)
+        extra = matrix.group_cards("coverage")
+        self.assertEqual(len(extra),51)
+        self.assertEqual(sum(c["argv"][1] == "cruise" for c in extra),34)
+        self.assertTrue(all(c["argv"][-1] == 0 for c in extra))
+        self.assertEqual(len({tuple(c["argv"]) for c in matrix.BY_NAME.values()}),82)
+        standard = {c["name"] for c in matrix.BY_NAME.values() if c["argv"][-1] == 0}
+        self.assertEqual(len(standard),76)
+        self.assertEqual(standard,{c["name"] for c in matrix.standard_day()})
+
     def test_every_card_has_a_handbook_value(self):
-        for card in matrix.CARDS:
+        for card in matrix.CARDS + matrix.COVERAGE:
             flags = dict(zip(card["argv"][::2], card["argv"][1::2]))
             oat = 15 - .0019812 * flags["--alt"] + flags["--isa"]
             with self.subTest(card["name"]):
@@ -87,6 +100,14 @@ class Table(unittest.TestCase):
         text = matrix.table([self.row("a", "fit", 5., settings={"x": 1.}, changes={"x": 1.})])
         self.assertIn("pass (diag)", text)
         self.assertIn('{"x": 1.0}', text)
+        self.assertNotIn("fit fpm:", text)
+
+    def test_supplement_and_mixed_builds(self):
+        a = self.row("a","coverage",7.,version=137,acf="G")
+        b = self.row("b","coverage",3.,version=138,acf="A")
+        self.assertIn("coverage fpm: n=1",matrix.table([a]))
+        self.assertNotIn("coverage fpm:",matrix.table([a,b]))
+        self.assertIn("Mixed versions",matrix.table([a,b]))
 
 
 if __name__ == "__main__":

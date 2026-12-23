@@ -16,6 +16,72 @@ import lifecycle
 
 
 class FlightCards(unittest.TestCase):
+    def test_air_start_adjustment_is_local_to_the_fixture(self):
+        for offshore, offset, expected in ((False, None, 6790), (True, None, 6000),
+                                           (False, 0., 6000), (True, -3., 5997)):
+            args = SimpleNamespace(alt=6000, climbing=False, lead=55, offset=offset,
+                                   wb_route=offshore, isa=0)
+            req = trial.request(args, {"ktas":144})["data"]["lle_air_start"]
+            self.assertEqual(req["latitude"], 32. if offshore else 0.)
+            self.assertAlmostEqual(req["elevation_in_meters"]/.3048, expected)
+
+    def test_systems_sync_at_both_sites_without_moving_a_performance_start(self):
+        for site in (False, True):
+            args = SimpleNamespace(wb_route=site, version=139, baseline=False,
+                                   acf="Aircraft/SR20 G6 Field Trials/u139b/SR20_G6.acf")
+            self.assertTrue(trial.require_live_heading(args))
+            args.baseline = True
+            self.assertEqual(trial.require_live_heading(args), site)
+            args.baseline, args.version = False, 138
+            self.assertEqual(trial.require_live_heading(args), site)
+        self.assertFalse(trial.require_live_heading(SimpleNamespace(version=139)))
+
+    def test_offshore_sync_waits_for_a_valid_flight_sample(self):
+        from unittest.mock import Mock
+        blank = dict(time=0., kias=0., hdg=0., bank=.42, fpm=0., rpm=0., avionics=1,
+                     paused=0, path_override=0, running=1)
+        for heading, bug in [(49., 49.2), (0., 359.8)]:
+            api = Mock()
+            api.get_scalar.return_value = bug
+            log = {"paused": [blank]}
+            rows = [blank, blank, dict(blank, time=.16, hdg=heading, kias=128., rpm=2730.)]
+            with patch("trial.snapshot", side_effect=rows) as take, patch("trial.time.sleep"):
+                trial.synchronize_heading(api, log, True)
+            self.assertEqual(take.call_count, 3)
+            api.command.assert_called_once_with("sim/autopilot/heading_sync", .2)
+            self.assertAlmostEqual(log["heading_sync"]["error"], .2)
+        for key, value in (("bank", 20.4), ("time", 2.1), ("fpm", -3550.), ("path_override", 1)):
+            api = Mock()
+            with self.subTest(key=key), patch("trial.snapshot", return_value={**blank, key:value}):
+                with self.assertRaises(RuntimeError):
+                    trial.synchronize_heading(api, log, True)
+                api.command.assert_not_called()
+        with patch("trial.snapshot", return_value=dict(rows[-1], hdg=49.)):
+            api.get_scalar.return_value = 0.
+            with self.assertRaisesRegex(RuntimeError, "compass"):
+                trial.synchronize_heading(api, log, True)
+        api = Mock()
+        trial.synchronize_heading(api, {}, False)
+        api.command.assert_called_once_with("sim/autopilot/heading_sync", .2)
+        api.get_scalar.assert_not_called()
+
+    def test_screen_validates_new_flight_before_skipping_load_wait(self):
+        from unittest.mock import Mock
+        api = Mock()
+        path = "Aircraft/SR20 G6 Field Trials/r136c/SR20_G6.acf"
+        api.get_raw.return_value = path.encode()
+        api.get_scalar.return_value = 1
+        clock, speed, version = trial.REFS["time"], trial.POS+"groundspeed", trial.MOD+"version"
+        ready = {clock: .1, speed: 0., version: 136, trial.PAUSED: 1}
+        api.get_batch.side_effect = [ready | {clock: 33}, ready | {speed: 5},
+                                     ready | {version: 135}, ready]
+        args = SimpleNamespace(acf=path, baseline=False, version=136)
+        log = dict(request=dict(data=dict(runway_start={})), screen=dict(rate=4))
+        with patch.object(trial, "pause"), patch.object(trial.time, "sleep") as sleep:
+            trial.load(api, args, log)
+        self.assertEqual(log["screen"]["ready"], ready)
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [.5, .5, .5])
+
     def test_all_cruise_interpolation_knots(self):
         for record in trial.rows("cruise"):
             sample = dict(record, isa_delta=record["isa_delta_c"])
@@ -149,10 +215,37 @@ class FlightCards(unittest.TestCase):
             self.assertEqual(commands.count(capture.MFD), 2)
             self.assertEqual(commands[-1], capture.COCKPIT)
 
+    def test_fuel_map_release_from_scaled_pause(self):
+        first = dict(version=138, bsfc_ratio=.9966, mixture=.55)
+        first.update(dict.fromkeys(lifecycle.MAP_POINTS, .9966 * 8e-8))
+        native = first | dict.fromkeys(lifecycle.MAP_POINTS, 8e-8) | {"bsfc_ratio": 1.}
+        self.assertTrue(lifecycle.fuel_matches(first, first, 1))
+        self.assertTrue(lifecycle.fuel_matches(first, native, 0))
+        self.assertFalse(lifecycle.fuel_matches(first, first, 0))
+        for key in lifecycle.MAP_POINTS:
+            self.assertFalse(lifecycle.fuel_matches(first, native | {key: first[key]}, 0))
+        for bad in (0., float("nan"), .5, 2.1):
+            self.assertFalse(lifecycle.fuel_matches(first | {"bsfc_ratio": bad}, native, 0))
+
+    def test_descent_map_release_preserves_cruise_and_legacy_bounds(self):
+        first = dict(version=138, bsfc_ratio=2.5, running=1, power_loss=0.,
+                     mixture=1., rpm=2112., map_inhg=10.5)
+        first.update(dict.fromkeys(lifecycle.MAP_POINTS, 2e-7))
+        native = first | dict.fromkeys(lifecycle.MAP_POINTS, 8e-8) | {"bsfc_ratio": 1.}
+        self.assertTrue(lifecycle.fuel_matches(first, first, 1))
+        self.assertTrue(lifecycle.fuel_matches(first, native, 0))
+        self.assertFalse(lifecycle.fuel_matches(first, first, 0))
+        for k, v in (("version", 137), ("map_inhg", 12.), ("map_inhg", 7.2), ("rpm", 1800.),
+                     ("rpm", 2400.), ("mixture", .62), ("running", 0), ("power_loss", .1),
+                     ("bsfc_ratio", 3.01), (lifecycle.MAP_POINTS[0], 1.e-6)):
+            changed = first | {k: v}
+            with self.subTest(change=k):
+                self.assertFalse(lifecycle.fuel_matches(changed, changed, 1))
+
     def test_lifecycle_and_recovery(self):
-        for disturb in (False, True):
+        for version, disturb in ((100, False), (100, True), (138, False), (138, True)):
             state = dict(paused=1, time=0., servos=1, vertical_mode=6, alt_status=2, heading_status=2, mixture=.95,
-                         enabled=1, running=1, kias=125., aircraft_match=1, version=100, state_ok=1)
+                         enabled=1, running=1, kias=125., aircraft_match=1, version=version, state_ok=1)
             writes = []
             def command(name, duration):
                 self.assertIn(name, ("sim/operation/pause_on", "sim/operation/pause_off"))
@@ -167,7 +260,7 @@ class FlightCards(unittest.TestCase):
             def read(names):
                 if not state["paused"]:
                     state["time"] += .2
-                active = int(state["enabled"] and not state["paused"])
+                active = int(state["enabled"] and (version == 138 or not state["paused"]))
                 state.update(active=active, coupled=active, throttle_override=active, prop_override=active,
                              ias_active=active, ias_override=active)
                 state["bsfc_ratio"] = 1.25 if active else 1.
@@ -178,7 +271,7 @@ class FlightCards(unittest.TestCase):
                                   get_raw=lambda name: base64.b64encode(trial.PATH.encode()).decode(),
                                   get_batch=read, get_scalar=lambda name: read([name])[name],
                                   command=command, set_dataref=set_value)
-            log = dict(version=100, trace={})
+            log = dict(version=version, trace={})
             with patch.object(trial.time, "sleep"), redirect_stdout(io.StringIO()):
                 if disturb:
                     with self.assertRaisesRegex(RuntimeError, "active HDG"):
