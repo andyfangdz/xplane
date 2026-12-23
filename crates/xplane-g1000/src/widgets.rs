@@ -147,20 +147,51 @@ impl InstrumentFont {
         color: Color32,
         angle: f32,
     ) {
+        self.text_transformed(
+            painter,
+            anchor,
+            size,
+            align,
+            text,
+            color,
+            Vec2::splat(1.),
+            angle,
+        );
+    }
+
+    /// Draw an instrument readout using the selected bitmap strike. Scaling
+    /// changes the run's on-screen dimensions around its baseline anchor,
+    /// leaving the font atlas, glyph UVs and other display text untouched.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_transformed(
+        &self,
+        painter: &Painter,
+        anchor: Pos2,
+        size: FontSize,
+        align: TextAlign,
+        text: &str,
+        color: Color32,
+        scale: Vec2,
+        angle: f32,
+    ) {
+        if !(scale.is_finite() && scale.x > 0. && scale.y > 0.) {
+            return;
+        }
         let texture = &self.0[size as usize];
         let cell = Vec2::from(size.cell().map(f32::from));
+        let scaled = cell * scale;
         let extent = texture.size_vec2();
         let anchor = anchor.round();
         let left = align
-            .left(anchor.x, cell.x * text.chars().count() as f32)
+            .left(anchor.x, scaled.x * text.chars().count() as f32)
             .round();
-        let top = anchor.y - f32::from(size.baseline());
+        let top = anchor.y - f32::from(size.baseline()) * scale.y;
         let mut mesh = egui::Mesh::with_texture(texture.id());
         for (index, ch) in text.chars().enumerate() {
             if let Some(slot @ 1..) = FontStrike::slot(ch) {
                 let uv = vec2((slot % 16) as f32, (slot / 16) as f32) * cell;
                 mesh.add_rect_with_uv(
-                    Rect::from_min_size(pos2(left + index as f32 * cell.x, top), cell),
+                    Rect::from_min_size(pos2(left + index as f32 * scaled.x, top), scaled),
                     Rect::from_min_max((uv / extent).to_pos2(), ((uv + cell) / extent).to_pos2()),
                     color,
                 );
@@ -638,6 +669,18 @@ mod tests {
                     Color32::WHITE,
                     -std::f32::consts::FRAC_PI_2,
                 );
+                for (x, scale) in [(200., 1.), (300., 2.), (400., 0.), (500., f32::NAN)] {
+                    font.text_transformed(
+                        &draw.painter,
+                        pos2(x, 200.),
+                        FontSize::Large,
+                        TextAlign::Right,
+                        "88",
+                        Color32::WHITE,
+                        Vec2::splat(scale),
+                        0.,
+                    );
+                }
             }
         }));
         let px = page.pixels().unwrap().as_chunks::<4>().0;
@@ -652,6 +695,11 @@ mod tests {
         assert!((270..330).any(|y| (84..100).any(|x| inked(x, y))));
         assert!(!(270..330).any(|y| (101..120).any(|x| inked(x, y))));
         assert!(!(150..250).any(|y| (84..100).any(|x| inked(x, y))));
+        // Each run expands left and above its own right-hand baseline.
+        assert!((175..200).any(|y| (172..200).any(|x| inked(x, y))));
+        assert!(!(150..200).any(|y| (144..172).any(|x| inked(x, y))));
+        assert!((155..175).any(|y| (244..272).any(|x| inked(x, y))));
+        assert!(!(150..210).any(|y| (301..540).any(|x| inked(x, y))));
     }
 
     #[test]
