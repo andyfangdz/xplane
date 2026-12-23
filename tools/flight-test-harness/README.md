@@ -152,6 +152,8 @@ For rendering diagnosis, `-RenderingProfile User2D` changes only the saved VR-en
 
 `-TextureResolution 1` through `5` optionally overrides texture detail for that session (internal `_tex_res` and its zero-based UI preference). Omit it to keep the selected rendering profile's value. This changes texture quality separately from the disk-cache capacity and is restored with the original preferences.
 
+In Field mode, `-FlightModelsPerFrame 2` through `10` temporarily sets the existing `_fms_per_frame` preference. Omit this option for the saved setting. Record the value when comparing solver sensitivity. The harness restores the preference file with the rest of the session state.
+
 The [September 14 follow-up](../../docs/compatibility/xplane-12.4.4-b1/stutter-followup-20260914/README.md) records the user's persistent xOrganizer/cache changes and detailed profiler captures. Keep window interaction and profiler-request times with the evidence: screen capture, focus changes and profile dumps can affect a timing study. A failed landing precision check remains a failed landing even when its continuous-control and timing evidence is valid.
 
 The v3 SR20 adapter verifies the requested full-tank loading, tank-mass stability and 200 lb in each front seat. Its native mass guard is bound to the measured starting load, with the existing 3 lb drift limit. Wind is added to the initial velocity. Achieved airspeed is verified by the sustained native 100 KIAS airborne entry gate; held-path airspeed readbacks are not used as flight evidence. The nominal weight alone is not used as proof of loading; each card retains the actual weight and configuration readback.

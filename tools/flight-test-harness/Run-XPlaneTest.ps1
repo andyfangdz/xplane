@@ -16,7 +16,8 @@ param(
  [switch]$OpenXR,
  [string[]]$IsolateGlobalPlugin=@(),
  [ValidateSet('','after_prepare','after_launch','after_worker_launch','owner_exit_after_prepare')][string]$InjectFailure='',
- [ValidatePattern('\A[a-z][0-9]{3}[a-z]\z')][string]$FieldTrial
+ [ValidatePattern('\A[a-z][0-9]{3}[a-z]\z')][string]$FieldTrial,
+ [ValidateRange(2,10)][int]$FlightModelsPerFrame
 )
 . "$PSScriptRoot/scripts/Session-Common.ps1"
 if($null -ne $TextureCacheGB -and ($TextureCacheGB -lt 0 -or $TextureCacheGB -gt 10)){throw 'TextureCacheGB must be between 0 and 10'}
@@ -29,6 +30,7 @@ $Config=[IO.Path]::GetFullPath($Config)
 $module=if($Mode -eq 'Performance'){'xpt.perf_cli'}else{'xpt.cli'}
 $field=$Mode -eq 'Field'
 if($FieldTrial -and !$field){throw 'FieldTrial requires Field mode'}
+if($FlightModelsPerFrame -and !$field){throw 'FlightModelsPerFrame requires Field mode'}
 if($field -and ($VisibleSimulator -or $OpenXR -or $RecordVideo -or $RenderingProfile -eq 'User' -or $InjectFailure -eq 'after_worker_launch')){
  throw 'Field mode requires a hidden 2D session without a recorder or worker'
 }
@@ -160,6 +162,10 @@ try{
   'renopt_shadow_quality_04'=1;'renopt_SSAO_04'=1}
  if($RenderingProfile -eq 'User2D'){$renderPrefs=@{'_eq_vr'=0}}
  if($RenderingProfile -eq 'User'){$renderPrefs=@{}}
+ if($FlightModelsPerFrame){
+  # A temporary integration setting, covered by the same preference snapshot.
+  $renderPrefs['_fms_per_frame']=$FlightModelsPerFrame
+ }
  if($null -ne $TextureResolution){
   $renderPrefs['_tex_res']=$TextureResolution
   $renderPrefs['renopt_tex_res_04']=$TextureResolution-1
