@@ -20,6 +20,7 @@ use sr20g6_core::{
 };
 use std::sync::Arc;
 
+pub mod outside;
 pub mod sound;
 
 /// The pilot display's rightmost softkey, which the window takes over while
@@ -63,6 +64,8 @@ pub struct State {
     pub test_played: u64,
     /// The tone, built once.
     pub pcm: Arc<[u8]>,
+    /// What another program's displays sound, or have us sound.
+    pub outside: outside::Outside,
 }
 
 impl Default for State {
@@ -79,6 +82,7 @@ impl Default for State {
             test_chimes: 0,
             test_played: 0,
             pcm: sound::double_chime().into(),
+            outside: outside::Outside::default(),
         }
     }
 }
@@ -201,6 +205,7 @@ pub fn sample(rt: &Runtime) -> Sample {
 
 /// Advance by one frame and start a tone when one is due.
 pub fn step(rt: &mut Runtime, dt: f64) {
+    outside::step(rt, dt);
     let s = sample(rt);
     rt.cas.display = s.display;
     for (unit, powered) in s.display.iter().enumerate() {
@@ -209,7 +214,7 @@ pub fn step(rt: &mut Runtime, dt: f64) {
         }
     }
     check_test_page(rt);
-    let alert = rt.cas.cas.update(dt, &s);
+    let alert = rt.cas.cas.update(dt, &s) && !rt.cas.outside.sounds_alerts();
     let test =
         !alert && rt.cas.ann_test && s.display[1] && dt > 0. && rt.cas.cas.reserve_test_chime();
     if test {
@@ -322,6 +327,7 @@ pub fn turn(rt: &mut Runtime, pilot: bool, index: usize) -> bool {
 pub fn clear(rt: &mut Runtime) {
     rt.cas.ann_test = false;
     rt.cas.cas.clear();
+    rt.cas.outside.acknowledge();
     rt.cas.on_pfd = false;
     rt.cas.under = false;
 }
@@ -408,7 +414,17 @@ pub fn start(rt: &mut Runtime, board: &mut Board, commands: &mut Commands) -> bo
         && board.value("cas_chimes", |rt| rt.cas.cas.chimes as f64)
         && board.value("cas_played", |rt| rt.cas.played)
         && board.value("cas_draws", |rt| rt.cas.draws)
-        && board.writable("cas_practice", practice_count, practice);
+        && board.writable("cas_practice", practice_count, practice)
+        && board.writable(
+            "cas_sounded_outside",
+            |rt| f64::from(u8::from(rt.cas.outside.sounds_alerts())),
+            |rt, on| rt.cas.outside.set_alerts(on),
+        )
+        && board.writable(
+            "ap_disconnect_tone",
+            |rt| rt.cas.outside.tone(),
+            |rt, tone| rt.cas.outside.set_tone(tone),
+        );
     for i in 0..LINES {
         ok = ok && board.value(&format!("cas_line_{i}"), move |rt| line_code(rt, i));
     }

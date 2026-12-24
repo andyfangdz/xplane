@@ -79,6 +79,26 @@ fn published_values_follow_the_model_and_chimes_reach_the_simulator() {
 }
 
 #[test]
+fn alerts_that_another_program_sounds_are_shown_but_silent() {
+    for outside in [0.0, 1.0] {
+        let (mut rt, sim, board) = started();
+        powered(&mut rt, &sim);
+        step(&mut rt, 1.0);
+        sim.set_int("sim/cockpit2/switches/avionics_power_on", 0, 0);
+        for _ in 0..30 {
+            // It has to be repeated, or our own chimes come back.
+            assert!(board.write(&mut rt, "cas_sounded_outside", outside));
+            step(&mut rt, 0.1);
+        }
+        assert_eq!(rt.cas.cas.lines()[0].id, Id::AvionicsOff);
+        let silent = outside == 1.0;
+        assert_eq!(board.read(&rt, "cas_sounded_outside"), Some(outside.into()));
+        assert_eq!(sim.chimes.borrow().is_empty(), silent);
+        assert_eq!(board.read(&rt, "cas_played") == Some(0.0), silent);
+    }
+}
+
+#[test]
 fn lost_engine_data_drops_only_engine_messages() {
     let (mut rt, _sim, _board) = started();
     rt.eis.registered = 1.0;

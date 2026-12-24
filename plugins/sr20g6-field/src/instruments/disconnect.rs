@@ -165,6 +165,9 @@ fn press(rt: &mut Runtime, index: usize) {
                 && electrics::fed(rt, Breaker::RollTrim);
         }
         rt.instruments.disconnect.monitor.press(*control);
+        if *control == Control::Acknowledge {
+            rt.cas.outside.acknowledge();
+        }
     }
 }
 
@@ -412,6 +415,26 @@ mod tests {
             assert_eq!((m.events, m.acknowledged, m.cause), (1, 1, 0));
             assert_eq!(rt.cas.played, 0.0);
         }
+    }
+
+    #[test]
+    fn a_tone_for_another_program_is_acknowledged_with_the_same_switches() {
+        let (mut rt, sim) = tracking();
+        let heard = |rt: &mut Runtime| {
+            sim.chimes.borrow_mut().clear();
+            for _ in 0..40 {
+                crate::cas::step(rt, 0.1);
+            }
+            sim.chimes.borrow().len()
+        };
+        rt.cas.outside.set_tone(2.0);
+        assert!(heard(&mut rt) > 6);
+        press(&mut rt, 0);
+        assert_eq!(heard(&mut rt), 0);
+        // Nothing sounds without power for the audio panel.
+        rt.cas.outside.set_tone(2.0);
+        rt.electrics.model.fed[Breaker::Audio.index()] = false;
+        assert_eq!(heard(&mut rt), 0);
     }
 
     #[test]

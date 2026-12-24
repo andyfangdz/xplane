@@ -231,6 +231,13 @@ accepted), `cas_draws`, `cas_practice` (writable), `cas_line_0` to
 `cas_line_11` (message number + 100 x level + 1000 when acknowledged, 0
 empty). Command `cas_ack` presses ALERTS.
 
+Two are for displays of another program in place of the simulator's.
+While they sound the alerts themselves, it writes 1 to
+`cas_sounded_outside` at least every 2 s, and our chimes stay silent; if
+it stops, they return. `ap_disconnect_tone` plays the disconnect tone for
+an autopilot of theirs: 1 one group of three, 2 until the disconnect or the
+electric trim switch is pressed or 0 is written.
+
 The `cas_message_active`, `cas_message_pending` and `cas_message_cleared`
 masks use 1 and 2 for GPS, 4 for an avionics path, 8 for navigation loss,
 16 and 32 for COM, and 64 for the transponder. These lower-list entries

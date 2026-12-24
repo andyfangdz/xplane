@@ -104,7 +104,7 @@ fn start_lists_values_and_commands() {
     assert!(start(&mut rt, &mut board, &mut commands));
     // 46 Systems values, then the crew alerting system's.
     let test_values = ["ann_test", "ann_test_chimes", "ann_test_played"];
-    assert_eq!(board.len(), 46 + 18 + crate::cas::LINES + test_values.len());
+    assert_eq!(board.len(), 46 + 20 + crate::cas::LINES + test_values.len());
     for key in test_values {
         assert_eq!(board.read(&rt, key), Some(0.));
     }
