@@ -69,6 +69,39 @@ def installed_guide(doc):
                   source, doc.read_text(encoding="utf8"))
 
 
+# The stock engine and propeller events. The plugin plays its own sound in
+# their place and publishes 1 here while it does.
+ENGINE_EVENTS = ("engine", "engine_int", "load", "starter", "starter_int", "start_int", "shutdown")
+SOUND_ACTIVE = "sr20g6/field/sound_active"
+
+
+def hand_over_engine(snd):
+    """Silence the stock engine events while the plugin's own sound plays.
+
+    Every other event stays as the donor has it. A sustained event also has
+    to stop when the plugin takes over, so it ends with its start conditions.
+    """
+    lines, found = [], []
+    event = None
+    for line in snd.splitlines(keepends=True):
+        words = line.split()
+        if words[:1] == ["BEGIN_SOUND_ATTACHMENT"]:
+            event = None
+        elif words[:1] == ["EVENT_NAME"]:
+            folder, _, name = words[1].rpartition("/")
+            event = name if folder == "/sr22/engines" and name in ENGINE_EVENTS else None
+            found += [event] if event else []
+        elif event in ("engine", "engine_int") and words[:1] == ["EVENT_END_COND"]:
+            line = line.replace(" ".join(words), "EVENT_AUTO_END_FROM_START_COND")
+        lines.append(line)
+        if event and words[:1] == ["EVENT_START_COND"]:
+            lines.append(line.replace(" ".join(words[1:]), f"{SOUND_ACTIVE} == 0"))
+            event = event if event in ("engine", "engine_int") else None
+    if sorted(found) != sorted(ENGINE_EVENTS):
+        raise ValueError(f"Unexpected engine events in the donor sound file: {found}")
+    return "".join(lines)
+
+
 def stock_files():
     yield "Cirrus SR22.acf", ACF
     for suffix in ("_vrconfig.txt", "_icon11.png", "_icon11_thumb.png"):
@@ -163,6 +196,8 @@ def build(xp, path, plugin, baseline=False, gear_trial=airframe.DEFAULT_GEAR_TRI
         caps.convert(path)
         geometry.convert(path)
         inspection.convert(path)
+        snd = path / "fmod/SR20_G6.snd"
+        snd.write_bytes(hand_over_engine(snd.read_bytes().decode("utf8")).encode("utf8"))
         (path / PLUGIN).parent.mkdir(parents=True)
         shutil.copyfile(plugin, path / PLUGIN)
         for doc in HERE.glob("*.md"):

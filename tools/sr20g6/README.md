@@ -24,6 +24,8 @@ Assist](eis.md#four-cruise-egt-indications-in-the-139-systems-trial).
 Different cylinders can reach their maximum at the same time.
 A label cannot predict the order on an individual aircraft.
 Use these exercises in a separate simulator flight.
+The separate `u139s` trial has a [four-cylinder engine and propeller
+sound](sound.md) in place of the donor's.
 
 An independent X-Plane 12 aircraft conversion for Windows x64. It starts from the installed Laminar Research Cirrus SR22 and uses the four-cylinder, normally aspirated, Perspective+ G6 as its reference. It requires no REP, EFM or other SR20 package. This simulation is unsuitable for operating an aircraft or planning a real flight.
 

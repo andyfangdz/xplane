@@ -11,6 +11,9 @@ It currently provides:
 - owned command, flight-loop, modern-window, widget-window, and Plugins-menu
   registration and cleanup;
 - optional PNG artwork decoding for instrument panels (the `panel-image` feature);
+- continuous sound computed by the plugin and played on a simulator audio bus,
+  through the FMOD library the simulator has loaded (the `audio-stream`
+  feature, Windows);
 - drawing, coordinate conversion, plugin metadata, debug logging, feature, and
   path helpers;
 - a shared adapter for X-Plane's five required plugin entry points, including

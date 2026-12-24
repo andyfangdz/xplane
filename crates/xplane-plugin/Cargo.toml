@@ -8,6 +8,7 @@ description = "Shared safe utilities for native X-Plane plugins"
 readme = "README.md"
 
 [features]
+audio-stream = ["dep:windows-sys", "windows-sys/Win32_System_LibraryLoader"]
 panel-image = ["dep:png"]
 opengl = ["dep:windows-sys"]
 

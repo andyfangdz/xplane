@@ -1,5 +1,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
+#[cfg(all(windows, feature = "audio-stream"))]
+pub mod audio_stream;
 mod callbacks;
 mod command;
 mod dataref;

@@ -1187,7 +1187,10 @@ pub fn start(
     }
     electrics::start(rt, board, commands);
     airframe::start(rt, board);
-    if !study::start(rt, board, commands) || !breaker_panel::start(rt, commands) {
+    if !study::start(rt, board, commands)
+        || !breaker_panel::start(rt, commands)
+        || !crate::sound::start(rt, board, commands)
+    {
         return false;
     }
     bind_writable(&*sim, &mut rt.engine.wing.efficiency);

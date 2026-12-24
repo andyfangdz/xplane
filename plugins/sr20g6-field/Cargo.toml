@@ -23,5 +23,5 @@ rebound-138u = []
 sr20g6-core = { path = "../../crates/sr20g6-core" }
 sr20g6-ui = { path = "../../crates/sr20g6-ui", features = ["xplane"] }
 xplane-g1000 = { path = "../../crates/xplane-g1000" }
-xplane-plugin.workspace = true
+xplane-plugin = { workspace = true, features = ["audio-stream"] }
 xplane-sdk-sys.workspace = true

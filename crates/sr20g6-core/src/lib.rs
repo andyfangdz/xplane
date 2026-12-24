@@ -26,5 +26,6 @@ pub mod md302;
 pub mod num;
 pub mod oil;
 pub mod power;
+pub mod sound;
 pub mod start;
 pub mod wb;

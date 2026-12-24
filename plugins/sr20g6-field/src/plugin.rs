@@ -13,6 +13,7 @@ use crate::{
     panel,
     runtime::Runtime,
     sim::{FmsEntry, Handle, Sim, Window},
+    sound::{self, speaker::Speaker},
     standby::{knob, screen},
     study,
 };
@@ -285,6 +286,8 @@ struct Plugin {
     /// What each plugin command does, by the identifier it was created with.
     actions: Vec<Action>,
     display: DisplayHost,
+    /// The engine sound's audio streams, while they play.
+    speaker: Speaker,
     /// Register independently of the primary displays. Drop the callback
     /// before the page and its textures.
     standby: Option<(CustomAvionics, screen::Panel)>,
@@ -414,6 +417,7 @@ impl Plugin {
             pushed,
             actions,
             display: DisplayHost::default(),
+            speaker: Speaker::default(),
             standby: None,
             surfaces: Default::default(),
             loops: None,
@@ -444,6 +448,22 @@ impl Plugin {
             self.pushed[index] = value;
         }
         self.probe_state();
+    }
+
+    /// Give the audio thread this frame's engine and view.
+    fn play(&mut self) {
+        sound::step(&mut self.rt);
+        let (active, line) = self.speaker.follow(self.rt.sound.scene.as_ref());
+        self.rt.sound.active = active;
+        if let Some(line) = line {
+            self.rt.sim.log(&format!("[SR20 G6] {line}\n"));
+        }
+    }
+
+    /// Give the audio streams back.
+    fn mute(&mut self) {
+        self.speaker.close();
+        self.rt.sound.active = false;
     }
 
     /// Carry out one written test-pointer event, then clear it.
@@ -817,7 +837,10 @@ extern "C" fn before_physics(_: f32, _: f32, _: c_int, _: *mut c_void) -> f32 {
 }
 
 extern "C" fn after_physics(_: f32, _: f32, _: c_int, _: *mut c_void) -> f32 {
-    enter(|plugin| engine::display(&mut plugin.rt));
+    enter(|plugin| {
+        engine::display(&mut plugin.rt);
+        plugin.play();
+    });
     -1.0
 }
 
@@ -874,6 +897,7 @@ fn release_standby(plugin: &mut Plugin) {
 pub(crate) fn stop() {
     enter(|plugin| {
         plugin.loops = None;
+        plugin.mute();
         release_standby(plugin);
         engine::stop(&mut plugin.rt, &mut plugin.display);
     });
@@ -909,6 +933,7 @@ pub(crate) fn enable() -> bool {
 pub(crate) fn disable() {
     enter(|plugin| {
         plugin.loops = None;
+        plugin.mute();
         release_standby(plugin);
         engine::disable(&mut plugin.rt, &mut plugin.display);
     });
@@ -917,6 +942,20 @@ pub(crate) fn disable() {
 pub(crate) fn receive_message(from: sdk::XPLMPluginID, message: c_int, parameter: *mut c_void) {
     if from != sdk::XPLM_PLUGIN_XPLANE as sdk::XPLMPluginID {
         return;
+    }
+    // The parameter is the bank. Only the first one carries these buses.
+    if parameter as usize == sdk::xplm_MasterBank as usize {
+        match u32::try_from(message) {
+            Ok(sdk::XPLM_MSG_FMOD_BANK_UNLOADING) => {
+                enter(Plugin::mute);
+                return;
+            }
+            Ok(sdk::XPLM_MSG_FMOD_BANK_LOADED) => {
+                enter(|plugin| plugin.speaker.renew());
+                return;
+            }
+            _ => {}
+        }
     }
     let user = parameter.is_null();
     let message = match u32::try_from(message) {

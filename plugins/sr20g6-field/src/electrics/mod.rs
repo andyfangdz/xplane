@@ -1510,7 +1510,11 @@ pub fn handle(rt: &mut Runtime, action: Action) {
                 *fault = if *fault != 0.0 { 0.0 } else { 1.0 };
             }
         }
-        Action::Panel(_) | Action::Study(_) | Action::BreakerPanel | Action::Standby(_) => {}
+        Action::Panel(_)
+        | Action::Study(_)
+        | Action::BreakerPanel
+        | Action::Standby(_)
+        | Action::Sound => {}
     }
 }
 

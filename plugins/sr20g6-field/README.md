@@ -29,6 +29,9 @@ places it in the aircraft's `plugins/SR20Field/64` folder.
 - `study`, `panel`, `breaker_panel`: the systems, engine-log and breaker
   windows. Each builds an `sr20g6-ui` page from the aircraft's state and
   applies the actions that come back.
+- `sound`: the engine and propeller sound. `mod.rs` reads the engine and
+  camera, `speaker.rs` owns the two audio streams. The synthesis is
+  `sr20g6_core::sound`.
 - `runtime`, `board`, `commands`: shared state, published values and commands.
 
 All simulator access goes through the `Sim` trait in `sim.rs`. The plugin

@@ -2,7 +2,7 @@
 //!
 //! Each module lists its commands when the plugin starts. The plugin creates
 //! them in the simulator and calls [`dispatch`] when one is pressed.
-use crate::{breaker_panel, electrics, panel, runtime::Runtime, standby, study};
+use crate::{breaker_panel, electrics, panel, runtime::Runtime, sound, standby, study};
 
 /// What a plugin command does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +29,8 @@ pub enum Action {
     GroundPower,
     /// Set the overhead convenience lighting selector.
     CabinLight(u8),
+    /// Switch between the synthesised and the stock engine sound.
+    Sound,
 }
 
 /// One command to create.
@@ -79,6 +81,7 @@ pub fn dispatch(rt: &mut Runtime, action: Action) {
         Action::Study(index) => study::dispatch(rt, index),
         Action::BreakerPanel => breaker_panel::dispatch(rt),
         Action::Standby(index) => standby::handle(rt, index),
+        Action::Sound => sound::toggle(rt),
         other => electrics::handle(rt, other),
     }
 }

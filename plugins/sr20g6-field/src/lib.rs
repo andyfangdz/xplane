@@ -18,6 +18,7 @@ pub mod panel;
 mod plugin;
 pub mod runtime;
 pub mod sim;
+pub mod sound;
 pub mod standby;
 pub mod study;
 

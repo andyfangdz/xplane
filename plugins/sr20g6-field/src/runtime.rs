@@ -8,7 +8,7 @@ use crate::{
     flight::{Flight, Refs},
     instruments, panel,
     sim::Sim,
-    standby, study,
+    sound, standby, study,
 };
 use std::rc::Rc;
 
@@ -40,6 +40,8 @@ pub struct Runtime {
     pub eis: eis::State,
     /// The crew alerting system.
     pub cas: cas::State,
+    /// The engine and propeller sound.
+    pub sound: sound::State,
 }
 
 impl Runtime {
@@ -59,6 +61,7 @@ impl Runtime {
             cbpanel: breaker_panel::State::default(),
             eis: eis::State::default(),
             cas: cas::State::default(),
+            sound: sound::State::default(),
         }
     }
 }
