@@ -34,6 +34,8 @@ try{
  Expect ($text -notmatch 'lack --script') '--script was reported missing although present'
  $result=Test-SimReady -XPlaneRoot $root -ApiPort 1 -Arguments @('--no_sound') -MinimumFreeBytes 1
  Expect (($result.problems -join "`n") -match 'lack --script') 'Missing --script was not refused'
+ $result=Test-SimReady -XPlaneRoot $root -ApiPort 1 -Arguments @('--no_save_prefs') -MinimumFreeBytes 1 -WithSound
+ Expect (($result.problems -join "`n") -notmatch 'lack --script') 'A sound session was refused for its missing --script'
  [IO.File]::WriteAllText($prefs,"I`nconfirm_quit 0`n")
  $result=Test-SimReady -XPlaneRoot $root -ApiPort 1 -Arguments $good -MinimumFreeBytes ([long]::MaxValue)
  $text=$result.problems -join "`n"

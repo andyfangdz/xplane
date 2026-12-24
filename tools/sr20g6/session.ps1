@@ -13,7 +13,9 @@ param(
  [ValidateRange(1,5)][int]$TextureResolution=3,
  [switch]$CheckMemory,
  [ValidatePattern('\A[a-z][0-9]{3}[a-z]\z')][string]$FieldTrial,
- [ValidateRange(2,10)][int]$FlightModelsPerFrame
+ [ValidateRange(2,10)][int]$FlightModelsPerFrame,
+ # Play the aircraft quietly on the default output device, for sound_card.py.
+ [switch]$Sound
 )
 $ErrorActionPreference='Stop'
 $repo=[IO.Path]::GetFullPath("$PSScriptRoot/../..")
@@ -39,6 +41,7 @@ if($CheckMemory){
 $pwsh=(Get-Process -Id $PID).Path
 $trialArgs=@()
 if($FieldTrial){$trialArgs=@('-FieldTrial',$FieldTrial)}
+if($Sound){$trialArgs+='-Sound'}
 if($FlightModelsPerFrame){$trialArgs+=@('-FlightModelsPerFrame',"$FlightModelsPerFrame")}
 $harness=Start-Process -FilePath $pwsh -WorkingDirectory $repo -WindowStyle Hidden -PassThru `
  -ArgumentList (@('-NoProfile','-File',"`"$repo\tools\flight-test-harness\Run-XPlaneTest.ps1`"",'-Mode','Field',

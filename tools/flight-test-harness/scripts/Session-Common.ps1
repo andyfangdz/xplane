@@ -153,6 +153,8 @@ function Test-SimReady{
   [string[]]$ExtraPaths=@(),
   # Only after TelemFFB's axis control is off for the aircraft under test.
   [switch]$AllowTelemFfb,
+  # Scripted test mode has no sound. A sound session starts a flight instead.
+  [switch]$WithSound,
   # Tests only: Win32_Process-like records instead of the live process list.
   [object[]]$ProcessSnapshot
  )
@@ -190,7 +192,7 @@ function Test-SimReady{
  }
  $script=@($Arguments|Where-Object {$_ -like '--script=*'})
  $checks.arguments=@{script=($script.Count -gt 0);no_prefs=($Arguments -contains '--no_prefs')}
- if(-not $script.Count){$problems.Add('Launch arguments lack --script=<file>. Scripted test mode is what keeps an update prompt from blocking a hidden simulator.')}
+ if(-not $script.Count -and -not $WithSound){$problems.Add('Launch arguments lack --script=<file>. Scripted test mode is what keeps an update prompt from blocking a hidden simulator.')}
  if($Arguments -contains '--no_prefs'){$problems.Add('Launch arguments include --no_prefs. It resets "Confirm before quitting", so sim/operation/quit opens a popup in the hidden window and the quit times out. Use --no_save_prefs instead.')}
  $confirm=Get-PreferenceValue (Join-Path $XPlaneRoot 'Output/preferences/Miscellaneous.prf') 'confirm_quit'
  $checks.confirm_quit=$confirm
@@ -198,7 +200,7 @@ function Test-SimReady{
  return @{ready=($problems.Count -eq 0);problems=@($problems);checks=$checks}
 }
 function Assert-SimReady{
- param([Parameter(Mandatory)][string]$XPlaneRoot,[Parameter(Mandatory)][int]$ApiPort,[string[]]$Arguments=@(),[string]$BaselineVersion,[switch]$AllowVersionChange,[long]$MinimumFreeBytes=20GB,[string[]]$ExtraPaths=@(),[switch]$AllowTelemFfb,[object[]]$ProcessSnapshot)
+ param([Parameter(Mandatory)][string]$XPlaneRoot,[Parameter(Mandatory)][int]$ApiPort,[string[]]$Arguments=@(),[string]$BaselineVersion,[switch]$AllowVersionChange,[long]$MinimumFreeBytes=20GB,[string[]]$ExtraPaths=@(),[switch]$AllowTelemFfb,[switch]$WithSound,[object[]]$ProcessSnapshot)
  $result=Test-SimReady @PSBoundParameters
  if(-not $result.ready){throw ("Simulator preflight failed; nothing was changed:`n - "+($result.problems -join "`n - "))}
  return $result

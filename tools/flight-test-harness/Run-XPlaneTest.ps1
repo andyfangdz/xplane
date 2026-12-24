@@ -17,7 +17,8 @@ param(
  [string[]]$IsolateGlobalPlugin=@(),
  [ValidateSet('','after_prepare','after_launch','after_worker_launch','owner_exit_after_prepare')][string]$InjectFailure='',
  [ValidatePattern('\A[a-z][0-9]{3}[a-z]\z')][string]$FieldTrial,
- [ValidateRange(2,10)][int]$FlightModelsPerFrame
+ [ValidateRange(2,10)][int]$FlightModelsPerFrame,
+ [switch]$Sound
 )
 . "$PSScriptRoot/scripts/Session-Common.ps1"
 if($null -ne $TextureCacheGB -and ($TextureCacheGB -lt 0 -or $TextureCacheGB -gt 10)){throw 'TextureCacheGB must be between 0 and 10'}
@@ -31,6 +32,7 @@ $module=if($Mode -eq 'Performance'){'xpt.perf_cli'}else{'xpt.cli'}
 $field=$Mode -eq 'Field'
 if($FieldTrial -and !$field){throw 'FieldTrial requires Field mode'}
 if($FlightModelsPerFrame -and !$field){throw 'FlightModelsPerFrame requires Field mode'}
+if($Sound -and !$field){throw 'Sound requires Field mode'}
 if($field -and ($VisibleSimulator -or $OpenXR -or $RecordVideo -or $RenderingProfile -eq 'User' -or $InjectFailure -eq 'after_worker_launch')){
  throw 'Field mode requires a hidden 2D session without a recorder or worker'
 }
@@ -73,9 +75,12 @@ try{
   $m.aircraft=Join-Path $aircraft 'SR20_G6.acf'
   $m.api_port=$ApiPort
   $sourceFiles=@(Get-Item -LiteralPath $m.aircraft)+@(Get-ChildItem -LiteralPath "$aircraft/plugins" -Recurse -File|Where-Object {$_.Extension -in @('.xpl','.dll','.lua')})
-  $simArgs+=@('--no_sound',('--script="'+$run+'/startup.test"'),('--load_acf="'+$relative+'/SR20_G6.acf"'))
+  # X-Plane 12.4.5 has no sound in scripted test mode, so a sound session
+  # starts parked with an ordinary flight request.
+  if($Sound){$simArgs+=@('--pref:_show_qfl_on_start=0',('--new_flight_json="'+$run+'/flight-init.json"'))}
+  else{$simArgs+=@('--no_sound',('--script="'+$run+'/startup.test"'),('--load_acf="'+$relative+'/SR20_G6.acf"'))}
   if($NoDefragment){$simArgs+='--gfx_no_defragment'}
-  $m.preflight=Assert-SimReady -XPlaneRoot $root -ApiPort $ApiPort -Arguments $simArgs
+  $m.preflight=Assert-SimReady -XPlaneRoot $root -ApiPort $ApiPort -Arguments $simArgs -WithSound:$Sound
  }else{
   Push-Location $PSScriptRoot
   try{
@@ -104,6 +109,7 @@ try{
  Write-Record "$run/session.json" $m
  if($field){
   [IO.File]::WriteAllText("$run/startup.test","A`n1000`nCLI_SCRIPT`n`nwait 1`n",[Text.Encoding]::ASCII)
+  @{aircraft=@{path="$relative/SR20_G6.acf"};runway_start=@{airport_id='KCDW';runway='22'}}|ConvertTo-Json|Set-Content -LiteralPath "$run/flight-init.json"
  }else{Copy-Item -LiteralPath $Config -Destination "$run/requested-config.json"}
  # Recovery is available before the first installation mutation.
  $shell=(Get-Process -Id $PID).Path
@@ -162,6 +168,12 @@ try{
   'renopt_shadow_quality_04'=1;'renopt_SSAO_04'=1}
  if($RenderingProfile -eq 'User2D'){$renderPrefs=@{'_eq_vr'=0}}
  if($RenderingProfile -eq 'User'){$renderPrefs=@{}}
+ if($Sound){
+  # Quiet on the user's speakers, with only the aircraft audible.
+  $renderPrefs['_sound_on']=1;$renderPrefs['_vol_master']=0.1
+  foreach($group in 'aircraft','cockpit'){$renderPrefs["_vol_grp_$group"]=1}
+  foreach($group in 'enviro','ui','radios'){$renderPrefs["_vol_grp_$group"]=0}
+ }
  if($FlightModelsPerFrame){
   # A temporary integration setting, covered by the same preference snapshot.
   $renderPrefs['_fms_per_frame']=$FlightModelsPerFrame
