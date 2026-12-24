@@ -1,11 +1,11 @@
 """Apply the G6 panel to a staged, stock-only package. See avionics.md."""
 
 from hashlib import sha256
-from math import hypot
 from pathlib import Path
 import re
 
-from PIL import Image, ImageDraw, ImageFont
+import numpy as np
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 import breaker_panel
 import climate
 import cockpit_controls
@@ -136,7 +136,68 @@ def _console(im, lit):
     im.paste(panel.transpose(Image.Transpose.ROTATE_270), rect)
 
 
-def _panel(im, lit):
+def _lettering(panel, box, message, color):
+    """Fill the box exactly with the inked part of the message."""
+    x0, y0, x1, y1 = box
+    font = ImageFont.truetype("arialbd.ttf", 200)
+    ink = font.getbbox(message)
+    mask = Image.new("L", (ink[2]-ink[0], ink[3]-ink[1]))
+    ImageDraw.Draw(mask).text((-ink[0], -ink[1]), message, 255, font=font)
+    panel.paste(color, (x0, y0), mask.resize((x1-x0, y1-y0), Image.Resampling.LANCZOS))
+
+
+# Where bare weave of the same phase lies for each part of the old schedule,
+# down and across. Measured by correlation on the weave left between its
+# letters: 0.95 or better in every part.
+_WEAVE_X = 76, 158, 240, 322
+_WEAVE_Y = 380, 402, 424, 446, 468
+_WEAVE = (((91, -7), (114, 9), (240, -8)), ((68, -13), (77, 7), (216, -6)),
+          ((45, -9), (47, 3), (222, 10)), ((28, -8), (24, 7), (23, 6)))
+
+
+def _weave(panel):
+    """Take the donor's high-altitude schedule off the carbon weave.
+
+    Replace the letters alone, so the panel keeps its own shading and has no
+    patch with visible edges.
+    """
+    a = np.asarray(panel).astype(float)
+    # The weave stays below 85. Two more pixels take the soft letter edges.
+    ink = Image.fromarray(np.uint8(a.mean(2) > 92)*255).filter(ImageFilter.MaxFilter(5))
+    ink = np.asarray(ink) > 0
+    out = a.copy()
+    for y0, y1, shifts in zip(_WEAVE_Y, _WEAVE_Y[1:], _WEAVE):
+        for x0, x1, (dy, dx) in zip(_WEAVE_X, _WEAVE_X[1:], shifts):
+            letter = ink[y0:y1, x0:x1]
+            part, source = a[y0:y1, x0:x1], a[y0+dy:y1+dy, x0+dx:x1+dx]
+            gain = part[~letter].mean() / source[~letter].mean()
+            out[y0:y1, x0:x1][letter] = source[letter]*gain
+    panel.paste(Image.fromarray(np.clip(np.rint(out), 0, 255).astype("uint8")))
+
+
+def _identity(panel, registration):
+    """Registration plate and model badge, placed from a 2019 SR20 G6 panel."""
+    # A black plate below the category placard, 1.1 times its height apart
+    # from the key. Lettering as light as the placards around it.
+    draw = ImageDraw.Draw(panel)
+    draw.rectangle((128, 387, 277, 422), (96, 96, 98))
+    draw.rectangle((130, 389, 275, 420), (9, 9, 10))
+    width = min(17*len(registration), 128)
+    _lettering(panel, (203-width//2, 396, 203+width//2, 413), registration, (166, 166, 166))
+    # The badge is level with the key. Its figures are the larger part.
+    _lettering(panel, (206, 560, 253, 590), "SR", (214, 214, 216))
+    _lettering(panel, (252, 547, 327, 602), "20", (214, 214, 216))
+
+
+def _registration(contents: bytes) -> str:
+    """The aircraft's own number, as painted on the donor's fuselage."""
+    found = re.findall(rb"(?m)^P acf/_tailnum ([A-Z0-9-]{2,8})\r?$", contents)
+    if len(found) != 1:
+        raise ValueError("Missing registration")
+    return found[0].decode("ascii")
+
+
+def _panel(im, lit, registration=""):
     # Blank only the obsolete legends. The other rocker labels share this atlas.
     for x0, y0, x1, y1 in ((3145, 14, 3540, 61), (3145, 88, 3439, 117),
                            (3670, 145, 3714, 165)):
@@ -145,12 +206,11 @@ def _panel(im, lit):
         return
 
     # The pilot's panel carries the normal-category placard, not the SR22's
-    # high-altitude speed reduction schedule. Reuse the carbon weave pitch.
+    # high-altitude speed reduction schedule.
     rect = 10, 2100, 760, 2495
     left = im.crop(rect).transpose(Image.Transpose.ROTATE_270)
-    for y in range(380, 468):
-        src = 470 + (y - 470) % 9
-        left.paste(left.crop((76, src, 320, src+1)), (76, y))
+    _weave(left)
+    _identity(left, registration)
     left.paste(left.crop((254, 146, 281, 160)), (254, 128))
     _label(left, (268, 136), "133", 13, (166, 166, 166), 24)
     im.paste(left.transpose(Image.Transpose.ROTATE_90), rect)
@@ -236,39 +296,6 @@ def _pump(obj: str) -> str:
     if count != 1:
         raise ValueError("Missing three-position donor pump")
     return obj
-
-
-def _covers(obj: str) -> str:
-    """Fit two shallow beveled inserts over empty switch apertures (metres)."""
-    counts = re.search(r"POINT_COUNTS\s+(\d+)\s+0\s+0\s+(\d+)", obj)
-    nverts, nindices = map(int, counts.groups())
-    vertices, indices = [], []
-    for x0, x1 in ((-.325, -.310), (-.290, -.213)):
-        for j, z in enumerate((-.8788, -.878, -.868, -.8595, -.851, -.841, -.8402)):
-            for i, x in enumerate((x0, x0 + .0008, x1 - .0008, x1)):
-                # Follow the slight crown on the bolster instead of a flat
-                # rectangle through the plastic. Sink the outer edges.
-                dz = z + .8595
-                y = 1.4764 - .144 * dz - 3 * dz**2
-                nx = (-1, 0, 0, 1)[i]
-                edge = {0: -1, 6: 1}.get(j, 0)
-                y -= .0014 if nx or edge else 0
-                nz = .144 + 6 * dz + edge
-                norm = hypot(nx, 1, nz)
-                # The stripped, unlit region of the former switch labels.
-                uv = (3190 + 48 * i) / 4096, 1 - (25 + 4*j) / 4096
-                point = x, y, z, nx/norm, 1/norm, nz/norm, *uv
-                k = nverts + len(vertices)
-                vertices.append("VT\t" + "\t".join(f"{v:.8f}" for v in point))
-                if i and j:
-                    indices.extend((k-5, k-4, k, k-5, k, k-1))
-    header = f"POINT_COUNTS\t{nverts + len(vertices)}\t0\t0\t{nindices + len(indices)}"
-    obj = obj[:counts.start()] + header + obj[counts.end():]
-    first_index = obj.index("\nIDX")
-    obj = obj[:first_index].rstrip() + "\n" + "\n".join(vertices) + "\n" + obj[first_index:]
-    end = obj.index("\n", obj.rindex("\nIDX") + 1)
-    extra = "".join(f"\nIDX\t{i}" for i in indices)
-    return obj[:end] + extra + f"\n\n\tTRIS\t{nindices} {len(indices)}" + obj[end:]
 
 
 def _systems(lua: str) -> str:
@@ -395,12 +422,13 @@ def convert(package: Path):
     for relative, digest in _STOCK.items():
         if sha256((package / relative).read_bytes()).hexdigest() != digest:
             raise ValueError(f"Unexpected stock panel file {relative}")
+    registration = _registration(acf.read_bytes())
     acf.write_bytes(_native_afcs(_electrical(_instrument_fields(acf.read_bytes()))))
     # Measure the donor breaker caps before the console is edited.
     panel = breaker_panel.Panel((package / _CONSOLE).read_text(encoding="latin1"))
     for rel, edit in ((_COCKPIT, lambda s: cockpit_controls.clicks(_pump(_switches(s)), panel)),
                       (_CONSOLE, lambda s: panel.console(cockpit_controls.console(_pump(s)))),
-                      (_PANEL, lambda s: cockpit_controls.static_knob(_covers(_switches(s)))),
+                      (_PANEL, lambda s: cockpit_controls.static_knob(_switches(s))),
                       (_LUA, _systems), (_GARMIN, _displays), (climate.PATH, climate.lights)):
         path = package / rel
         text = edit(path.read_text(encoding="latin1"))
@@ -415,9 +443,10 @@ def convert(package: Path):
             with Image.open(path) as im:
                 if rel == _TAPE:
                     _standby(im)
-                else:
-                    edit = _console if "int1" in rel else _panel
-                    edit(im, "_LIT" in rel)
+                elif "int1" in rel:
+                    _console(im, "_LIT" in rel)
                     if rel == "objects/int1.png":
                         breaker_panel.labels(im)
+                else:
+                    _panel(im, "_LIT" in rel, registration)
                 im.save(path, compress_level=3)

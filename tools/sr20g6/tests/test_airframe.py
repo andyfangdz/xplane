@@ -196,7 +196,7 @@ class PhysicalModel(unittest.TestCase):
             x = fields[f"_gear/{wheel}/_gear_x"] + 3.200000048 * sin(radians(37 * side))
             self.assertAlmostEqual(x, side * 9.10 / 2)
         # Gross-weight CG limits and the representative 3,150 lb test load.
-        for station, pounds in ((141.1, 690.54), (146.11921, 509.06), (148.1, 437.44)):
+        for station, pounds in ((141.1, 538.74), (146.11921, 357.26), (148.1, 285.64)):
             cg = (station - 139.5) / 12
             self.assertAlmostEqual(3150 * (main - cg) / (main - nose), pounds, places=2)
 

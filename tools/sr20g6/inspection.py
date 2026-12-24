@@ -24,7 +24,7 @@ def hatch(text):
     indices = [int(k) for row in rows if row.startswith("IDX") for k in row.split()[1:]]
     # The donor oil door is baked into the *left* 4096 px UV chart.
     # The right chart runs in the other direction. Project the hatch and
-    # matching bare paint onto their opposite skins after cowl shortening.
+    # matching bare paint onto their opposite skins.
     for side, cx, cy in ((-1, 1504, 2367), (1, 1788, 1185)):
         shape = [(cx+u, cy+v) for u,v in ((-61,-61),(61,-61),(61,61),(-61,61))]
         covered = 0.
@@ -73,7 +73,7 @@ def clicks(text):
         commands.append(obj.target(PREFIX+command, label, points))
 
     zone("dipstick", "Oil access - check or reseat dipstick",
-         [(86,1569,-1896), (336,1557,-1896), (336,1592,-1689), (86,1605,-1689)])
+         [(86,1569,-2069), (336,1560,-2069), (336,1592,-1788), (86,1604,-1788)])
     # Section 8-17 specifies areas, not surveyed valve coordinates.
     # Do not cut holes or add fittings to the wing or lower cowl.
     for name, sign in (("left",-1), ("right",1)):

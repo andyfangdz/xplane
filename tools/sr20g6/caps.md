@@ -39,6 +39,11 @@ The deployment indicator latches after activation. The timer measures
 the opening model’s elapsed simulation time. Check the native deployment
 switch independently when testing.
 
+The grip and its cable are drawn only with the cover off. At rest they reach
+4 mm below the cover's rim, so they used to show through it. The black tab
+hangs from the cover's forward edge, clear of the WARNING label. Commands,
+click areas and handle travel are the same in both states.
+
 ## Scope and verification
 
 X-Plane supplies the drag model, trajectory, canopy graphics and sound.

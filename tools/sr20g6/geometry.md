@@ -102,15 +102,22 @@ rudder hinge has a fixed cant even at zero deflection.
 
 | Measurement | Donor mesh | Converted mesh | POH |
 | --- | ---: | ---: | ---: |
-| Spinner to rudder | 8.122 m | 7.925 m | 26.0 ft |
+| Spinner tip to rudder trailing edge | 7.935 m | 7.935 m | 26.0 ft (7.925 m) |
 | Span including tip lights | 11.488 m | 11.674 m | 38.3 ft |
 | Blade swept diameter at low pitch | 78.4 in | 74.0 in | 74.0 in |
+
+The length needs no change. Versions up to 1.39 measured to the tip of the
+rudder's static wick, 186 mm behind the trailing edge, and so shortened the
+cowl by 196.85 mm. AMM 6-00 gives 7.90 m, and its station diagram puts the
+spinner tip at FS 38.3 and the rudder at FS 350.2 (7.92 m).
 
 The gear follows the [Cirrus AMM 12137-002, chapter 6-00, p. 3](https://www.scribd.com/document/600081303/AMM-RA1).
 Wheelbase is measured between the nose and main axles with the caster straight.
 Track is measured between main wheel centers at the donor's 100 mm suspension
-animation key. The spring legs flex laterally as they unload. Both dimensions
-agree with the ACF geometry at this reference.
+animation key. The spring legs flex laterally as they unload. The wheelbase
+is measured at the parked nose strut deflection, 39 mm. The drawn nose leg
+swings about its socket, so its axle sits 18 mm farther aft when unloaded and
+27 mm farther forward at 100 mm.
 
 | Measurement | Converted mesh | AMM |
 | --- | ---: | ---: |
@@ -126,16 +133,20 @@ There is no new under-cowl engine mesh.
 
 ## How it moves
 
-- The cowl shortens 196.85 mm forward of the firewall. Both spinner origins
-  follow it, including the spinner visible with the simulator prop disc. A cubic
-  blend `3t² − 2t³` keeps the aft edge and the front inlet geometry smooth.
+- The cowl, spinner and nose strut root keep the donor's shape. The ACF
+  propeller sits at the drawn blade sockets.
+- The donor's landing light in the cowl chin is removed with its recess, frame
+  plate and screws. AMM 33-00 lists landing lights at the wing tips only.
+  A new skin closes the hole from the edge of the frame, on the same UV chart.
+  The right front strobe has the same 25,000 cd as the other three.
 - Each outer wing gains 92.93 mm beyond its aileron. The visual tip
   extension follows the [flight model](airframe.md) at 5.5°. Quarter-chord
   cuts on the retained contours give approximately 5.28° inboard and 5.58°
   outboard. The hinge locations follow those local contours. Navigation, strobe and landing light origins follow their housings.
   Normals use the inverse transpose of the local deformation.
 - The blade roots stay fixed inside 190 mm radius. The rest of each blade
-  contracts linearly to 939.8 mm radius. The three high-detail blades pitch
+  contracts linearly to 939.8 mm radius. The donor's square ends are rounded
+  over the last 7 cm, after photographs of 2019 aircraft. The three high-detail blades pitch
   about separate axes using `sim/flightmodel2/engines/prop_pitch_deg[0]`.
   The simulator's effective aerodynamic stops are 6.5° and 23.1°. The
   animation reads those endpoints directly from the airframe settings.
@@ -145,18 +156,17 @@ There is no new under-cowl engine mesh.
   The simulated pitch datum reflects the X-Plane aerodynamic calibration.
   The donor blade shape and socket centers approximate the metal Hartzell.
 - Main flap skin rotation now follows actual flap degrees one-for-one up to
-  32°. The original auxiliary linkages, doors and wheel rotation remain.
+  32°. The six hinge straps turn with it about their own bolts and end at 32°
+  as well. The donor stopped them at 15° to 20°, short of the flap. Their upper
+  ends stay seated in the flap, between 17 and 74 mm below its upper skin at full flap.
 - The wheel centers derive from the physical ACF leg lengths, angles and
   mounts. Subtract the exterior attachment offset to obtain OBJ coordinates.
   Preserve the stock upper leg sockets and redirect the lower ends toward
-  their new axles. Relative to the donor mesh, each main wheel moves 155.3 mm
-  aft and about 7.8 mm inboard. The nose wheel moves 30.6 mm aft.
-  The main fairings, wheel spin pivots and landing gear attributes move together.
-  The nose fairing tapers 55 mm farther aft ahead of the tire for prop clearance.
-  The nose strut retains its suspension rotation and steering. At 10 mm
-  intervals the model cancels the fore/aft axle displacement caused by
-  the rotating strut, including a 43.7 mm correction at 100 mm deflection.
-  The socket and fairing shapes are visual fits.
+  their new axles. Relative to the donor mesh, each main wheel moves 48.7 mm
+  aft and about 7.8 mm inboard, which stands the leg upright as the AMM draws
+  it. The nose wheel moves 58.5 mm forward. The nose leg stretches along its
+  length for that, outside the cowl. The fairings keep their shape and move
+  with the wheels, their pivots and the landing gear attributes.
 - Two raised SR20 G6 emblems and paint over the former TKS cap footprints
   conform to the existing skin. The TKS filler draw call is removed. The stock
   registration and paint remain. Alternate SR22 liveries are excluded.
@@ -183,7 +193,7 @@ access on the upper right, as described in
 [POH 7-36](https://atlasaviation.com/wp-content/uploads/2025/09/Cirrus-SR-20-G6-POH.pdf#page=262)
 and [8-15](https://atlasaviation.com/wp-content/uploads/2025/09/Cirrus-SR-20-G6-POH.pdf#page=337).
 `inspection.py` exchanges two small patches of the existing paint by
-projecting each onto the converted cowl skin on the opposite side. The
+projecting each onto the cowl skin on the opposite side. The
 door outline and latches remain painted details. The window shows the
 dipstick state and oil reading.
 
@@ -242,17 +252,21 @@ The optional installed-aircraft test operates on a temporary copy. It checks
 the draw bounds and counts, both spinner positions, the blade radii, span,
 wheelbase and nominal track. A separating-plane check requires more than
 20 mm clearance across the blade pitch range and caster angles up to 90°
-at 16 nose strut deflections from 0 to 150 mm. These are mesh
+at 17 nose strut deflections from 0 to 150 mm. These are mesh
 tests. Verify prop disc transitions, tire contact, panel visibility, emblem
 shading and control motion in the simulator.
 
-In the parked 1.13 trial at 2,552 lb, X-Plane reported 2.212848 m
+In the parked 1.13 trial at 2,552 lb, with the earlier wheel stations, X-Plane reported 2.212848 m
 uncompressed wheelbase and 2.773680 m track. The nose tire deflected
 39 mm and the main tires 58 and 57 mm. All three wheels made contact.
 The original wing and tail contours, leading-edge finish, secondary linkage
 motion and fine hardware details remain approximations.
 
 ### Parked height estimate
+
+This estimate belongs to the 1.13 trial, with the main axle at FS 160.20.
+With the axle at FS 156.0 the nose wheel carries less, so the tail should sit
+roughly 2 cm lower. Repeat the parked sample before quoting a new figure.
 
 The highest point is **2.707 m (8.88 ft)** above the mean main-wheel contact
 level, about 6 mm below the POH's 8.9 ft figure. This is an estimate based on

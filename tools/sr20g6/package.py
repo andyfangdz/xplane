@@ -189,13 +189,17 @@ def build(xp, path, plugin, baseline=False, gear_trial=airframe.DEFAULT_GEAR_TRI
     library = polars.convert(xp, path, reduction=.075, advance_deg=.8)
     if not baseline:
         import avionics
+        import cabin_details
         import caps
+        import exterior_paint
         import geometry
         import inspection
         avionics.convert(path)
         caps.convert(path)
+        cabin_details.convert(path)
         geometry.convert(path)
         inspection.convert(path)
+        exterior_paint.convert(path)
         snd = path / "fmod/SR20_G6.snd"
         snd.write_bytes(hand_over_engine(snd.read_bytes().decode("utf8")).encode("utf8"))
         (path / PLUGIN).parent.mkdir(parents=True)

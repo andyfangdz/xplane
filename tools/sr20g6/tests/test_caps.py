@@ -37,6 +37,39 @@ class Caps(unittest.TestCase):
         with self.assertRaises(ValueError):
             caps.manipulators(manip)
 
+    def test_closed_cover_hides_the_handle(self):
+        header = "POINT_COUNTS 1 0 0 1\nVT 0 0 0 0 0 0 0 0\nIDX 0\n"
+        rows = caps.visible(header+"TRIS\t66834 327762\n").splitlines()
+        verts = [tuple(map(float,r.split()[1:])) for r in rows if r.startswith("VT")]
+        indices = [int(r.split()[1]) for r in rows if r.startswith("IDX")]
+        closed = f"ANIM_hide 0 0.5 {caps.REFS[1]}"
+        shown, hidden, stack = [], [], [False]
+        for row in rows:
+            words = row.split()
+            if words[:1] == ["ANIM_begin"]:
+                stack.append(stack[-1])
+            elif words[:1] == ["ANIM_end"]:
+                stack.pop()
+            elif " ".join(words) == closed:
+                stack[-1] = True
+            elif words[:1] == ["TRIS"] and int(words[1]) < len(indices):
+                first, count = map(int,words[1:])
+                (hidden if stack[-1] else shown).extend(verts[k] for k in indices[first:first+count])
+        self.assertEqual(stack,[False])
+        # Inside the cover outline the closed state leaves nothing below its
+        # skin (2.010 m at the rim). The tab hangs just forward of the outline.
+        def under(points):
+            return [p for p in points if p[1] < 2.010 and
+                    (p[0]/.0826)**2+((p[2]+.1695)/.1322)**2 < 1]
+        self.assertFalse(under(shown))
+        self.assertLess(min(p[1] for p in hidden),2.018)
+        self.assertFalse([p for p in shown if abs(p[0]) < .02 and -.26 < p[2] < -.08 and p[1] < 2.018])
+        # The WARNING label starts at z -0.300. The tab stays in its click box.
+        tab = [p for p in shown if p[2] < -.300]
+        self.assertTrue(tab)
+        for x,y,z,*_ in tab:
+            self.assertTrue(abs(x) <= .0245 and 1.9985 <= y <= 2.0115 and -.305 <= z <= -.302)
+
     @unittest.skipUnless(os.getenv("SR20_STOCK_ACF"),"Set SR20_STOCK_ACF for the local donor")
     def test_staged(self):
         import avionics

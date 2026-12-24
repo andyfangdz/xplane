@@ -1,7 +1,7 @@
 """Exercise instrument markings, OBJ8 geometry and optional donor XLua."""
 
 from hashlib import sha256
-from math import hypot
+from math import cos, tau
 import os
 from pathlib import Path
 import re
@@ -11,7 +11,7 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 
-from PIL import Image
+from PIL import Image, ImageChops, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import avionics as panel
@@ -124,22 +124,38 @@ class Instruments(unittest.TestCase):
         with self.assertRaises(ValueError):
             panel._displays(text.splitlines()[0])
 
-    def test_obj8_inserts(self):
-        stub = "POINT_COUNTS 0 0 0 1\n\nIDX 0\n\nTRIS 0 0\n"
-        result = panel._covers(stub).splitlines()
-        verts = [list(map(float, line.split()[1:])) for line in result if line.startswith("VT")]
-        indices = [int(line.split()[1]) for line in result if line.startswith("IDX")][1:]
-        self.assertEqual(result[0].split()[1:], [str(len(verts)), "0", "0", str(1 + len(indices))])
-        self.assertEqual(len(indices) % 3, 0)
-        for x, y, z, nx, ny, nz, u, v in verts:
-            self.assertAlmostEqual(hypot(nx, ny, nz), 1, places=6)
-            self.assertTrue(-.325 <= x <= -.310 or -.290 <= x <= -.213)
-            self.assertTrue(1.47 < y < 1.48 and -.88 < z < -.84)
-            self.assertTrue(0 < u < 1 and 0 < v < 1)
-        for i in range(0, len(indices), 3):
-            a, b, c = (verts[k] for k in indices[i:i+3])
-            # Clockwise when viewed from above. Also rejects degenerate triangles.
-            self.assertGreater((b[0]-a[0])*(c[2]-a[2]) - (c[0]-a[0])*(b[2]-a[2]), 0)
+    def test_panel_registration_comes_from_the_aircraft(self):
+        row = b"P acf/_descrip x\r\nP acf/_tailnum N123AB\r\nP acf/_disc 12\r\n"
+        self.assertEqual(panel._registration(row), "N123AB")
+        for bad in (b"", row+row, row.replace(b"N123AB", b""), row.replace(b"N123AB", b"n 1")):
+            with self.assertRaises(ValueError):
+                panel._registration(bad)
+
+    def test_left_panel_loses_the_schedule_without_a_patch(self):
+        # Ideal stripes with the donor's period and a shade from side to side.
+        im = Image.new("RGB", (395, 750))
+        im.putdata([(round((45+x*.05)*(1+.25*cos(tau*(y*.1133-x*.1018)))),)*3
+                    for y in range(750) for x in range(395)])
+        clean = im.copy()
+        draw = ImageDraw.Draw(im)
+        for x, y in ((80, 383), (150, 395), (200, 430), (300, 440), (250, 455)):
+            draw.rectangle((x, y, x+12, y+9), (190, 190, 190))
+        panel._weave(im)
+        box = (76, 380, 322, 468)
+        self.assertLess(max(im.crop(box).getdata())[0], 90)
+        # Outside the letters nothing may change.
+        self.assertEqual(im.getpixel((140, 410)), clean.getpixel((140, 410)))
+        for outside in ((0, 0, 395, 380), (0, 468, 395, 750), (0, 380, 76, 468), (322, 380, 395, 468)):
+            self.assertEqual(im.crop(outside).tobytes(), clean.crop(outside).tobytes())
+        before = im.copy()
+        panel._identity(im, "N123AB")
+        changed = ImageChops.difference(before, im).getbbox()
+        # Clear of the category placard, the key plate and the panel's edge.
+        self.assertGreaterEqual(changed[0], 128)
+        self.assertGreaterEqual(changed[1], 380)
+        self.assertLessEqual(changed[2], 332)
+        self.assertLessEqual(changed[3], 610)
+        self.assertEqual(before.crop((60, 520, 177, 628)).tobytes(), im.crop((60, 520, 177, 628)).tobytes())
 
     @unittest.skipUnless(os.getenv("SR20_STOCK_ACF"), "Set SR20_STOCK_ACF to test a local donor")
     def test_local_donor(self):

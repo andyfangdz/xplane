@@ -397,7 +397,19 @@ What stays uncertain: the weight of the G6 in the videos, how far the early SR20
 
 The nose gear casters freely and the main gear retains differential brakes. Tire pressures use the midpoints in POH §8, 32.5 psi nose and 62.5 psi main. The uncompressed ACF gear and [exterior at its nominal 100 mm suspension key](geometry.md) both give a **7.26 ft wheelbase and 9.10 ft track** from [AMM 6-00, p. 3](https://www.scribd.com/document/600081303/AMM-RA1). The ACF locates the tops of the struts. The converter accounts for the nose leg's 45° forward rake and the mains' 37° outward splay.
 
-The individual axle stations are estimates. The nose mount sits 40 mm aft of the stock SR22 mount to preserve propeller clearance. This puts the nose axle at FS 73.08 in and the mains at FS 160.20 in. For the 3,150 lb test load at FS 146.12 in, a level static moment balance gives about 509 lb on the nose wheel, or 16.2% of the weight. This calculation excludes suspension movement, thrust and aerodynamic loads. Ground steering and rotation also depend on those effects.
+The main axle is at **FS 156.0** and the nose axle at **FS 68.88**. AMM 8-20, "Weighing", says that dimension A, the main axle station measured with the airplane level, is typically about 157.5. The station diagrams in 6-00 give 157.4 and 157.5. Those stations run along the airplane's waterline. The X-Plane model's long axis is tilted 2.5° nose down against it, found by fitting the exterior to eight labelled stations of Figure 6-00-3 (1.0 in rms). The axle lies about 37 in below the model's center of gravity, so the tilt takes 1.6 in off the distance between them. That gives FS 155.9 in the model's own stations. Fitting only the drawn outline gives 154.6 to 155.4. Treat the station as good to about 1.5 in.
+
+Up to 1.39 the axles were at FS 160.20 and 73.08, with the nose mount 40 mm aft of the stock position to clear a propeller that sat 197 mm too far aft (see [geometry.md](geometry.md)).
+
+| 3,150 lb, CG station | Nose load to 1.39 | Nose load now | AMM axle stations, level |
+| ---: | ---: | ---: | ---: |
+| 141.1 (forward limit) | 691 lb, 21.9% | 539 lb, 17.1% | 593 lb, 18.8% |
+| 146.12 (test load) | 509 lb, 16.2% | 357 lb, 11.3% | 411 lb, 13.1% |
+| 148.1 (aft limit) | 437 lb, 13.9% | 286 lb, 9.1% | 340 lb, 10.8% |
+
+The first two columns are moment balances along the model's axis. Parked, the model sits about 1.4° nose down on its struts and the nose wheel carries some 40 lb more, 398 lb at the test load. The real airplane parks about 1.2° nose up by the ground line of Figure 6-00-3, which gives about 385 lb. These figures leave out thrust and aerodynamic loads. The main struts keep their curves and carry correspondingly more.
+
+The propeller moves with the drawn spinner from Z −6.65 to −7.29 ft. Its height above the center of gravity and its 1° tilt stay the same.
 
 ### Propeller loss trial in 1.32
 

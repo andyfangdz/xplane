@@ -109,8 +109,8 @@ They remain available when the custom MFD gauges are hidden.
   is `0.10 + 0.90 k`. These are estimates of the behavior in POH 7-56.
 * **Flap lights** read actuator position, with a tolerance of 0.001 of travel
   at the UP, 50% and 100% detents. The lights stay dark in transit.
-* **Bolster panel** has two fitted blanking plates replacing the donor's
-  inspection light and five anti-ice switches. Their manipulators and XLua
+* **Bolster panel** has two [blank panels](cabin_details.md) replacing the
+  donor's inspection light and five anti-ice switches. Their manipulators and XLua
   TKS commands are removed. Three inert XLua switch datarefs remain for
   compatibility with the donor sound bank. Pitot heat remains operational.
 * **Placards** follow [Figure 2-4](https://atlasaviation.com/wp-content/uploads/2025/09/Cirrus-SR-20-G6-POH.pdf#page=53).
@@ -118,6 +118,10 @@ They remain available when the custom MFD gauges are hidden.
   maximum-power fuel flows. Maneuvering and CAPS markings show 133 KIAS.
   The donor's altitude-dependent speed placard is removed. The bolster
   placard prohibits known icing. Text is condensed to fit the donor UVs.
+* **Left panel** carries the registration plate below the category placard and
+  the SR20 badge beside the ignition key. The registration is `acf/_tailnum`
+  of the aircraft being converted, the number painted on the donor's fuselage.
+  It is part of the texture. It does not follow a change made in X-Plane.
 
 ### Cockpit control audit
 

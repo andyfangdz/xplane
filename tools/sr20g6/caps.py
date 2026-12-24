@@ -108,8 +108,13 @@ def visible(obj):
     m = Mesh(obj)
     rows = ["TRIS\t66834 295425", group("TRIS\t362259 1002",(1,REFS[1])),
             "TRIS\t363261 31335"]
-    # Black forward tab, fixed retainer and the small pin socket.
-    m.box((0,2.005,-.286),(.042,.009,.038),BLACK)
+    # Black pull tab. It hangs from the forward edge of the cover, clear of
+    # the WARNING label, and inside the click box in manipulators().
+    m.box((0,2.0048,-.3035),(.024,.0116,.0014),BLACK)
+    # Fixed retainer in front of a dark liner. Without the liner the open
+    # recess shows the underside of the roof skin around the retainer.
+    m.face([(x,2.0425,z) for x,z in ((-.075,-.055),(.075,-.055),(.075,-.285),(-.075,-.285))],
+           (0,-1,0),BLACK)
     m.box((0,2.044,-.169),(.076,.006,.15),BLACK)
     m.tube((0,2.035,-.169),(0,2.047,-.169),.015,METAL)
     m.tube((-.049,2.038,-.169),(-.014,2.038,-.169),.004,BLACK)
@@ -124,10 +129,14 @@ def visible(obj):
     for y in (1.897,1.901,1.992):
         m.box((-.085,y,-.169),(.0024,.0015,.025),WHITE)
     rows.append(group(m.tris(),(0,REFS[0])))
+    # The grip at rest is 24 mm thick and reaches down to 2.014 m, below the
+    # skin of the curved cover (2.010 to 2.018 m). The pilot cannot see it
+    # with the cover on, so draw it only with the cover off.
+    closed = (0,REFS[1])
     # Telescoping cable sections stay inside the roof at rest.
     for i in range(1,7):
         m.tube((0,2.024,-.169),(0,2.041,-.169),.0034-i*.00025,METAL,10)
-        rows.append(group(m.tris(),drop=.012*i))
+        rows.append(group(m.tris(),closed,drop=.012*i))
     m.tube((0,2.026,-.169),(0,2.039,-.169),.007,METAL)
     m.tube((0,2.026,-.237),(0,2.026,-.101),.011,RED,24)
     for z in (-.237,-.102):
@@ -135,7 +144,7 @@ def visible(obj):
     for i in range(1,10):
         z = -.234+i*.013
         m.tube((0,2.026,z),(0,2.026,z+.0012),.0113,RED)
-    rows.append(group(m.tris(),drop=.072))
+    rows.append(group(m.tris(),closed,drop=.072))
     return m.finish().replace(marker,"\n".join(rows))
 
 

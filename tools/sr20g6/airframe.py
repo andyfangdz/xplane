@@ -16,13 +16,19 @@ def arm_ft(fs_in: float) -> float:
     return (fs_in - ORIGIN_FS) / 12
 
 
-# AMM 6-00 p. 3 dimensions are axle-to-axle. The ACF specifies the tops
-# of the struts. Positive longitudinal extension angles project forward.
+# AMM 6-00 p. 3 dimensions are axle-to-axle. The main axle station is a fit
+# to the AMM station diagram, good to about 1.5 in (airframe.md, "Landing gear").
+# The ACF specifies the tops of the struts. Positive longitudinal extension
+# angles project forward.
 WHEELBASE_FT = 7.26
 TRACK_FT = 9.10
-NOSE_MOUNT_Z_FT = -3.346456528 + 0.040 / 0.3048
-NOSE_AXLE_Z_FT = NOSE_MOUNT_Z_FT - 3.280839920 * sin(radians(45))
-MAIN_AXLE_Z_FT = NOSE_AXLE_Z_FT + WHEELBASE_FT
+MAIN_AXLE_Z_FT = arm_ft(156.0)
+NOSE_AXLE_Z_FT = MAIN_AXLE_Z_FT - WHEELBASE_FT
+NOSE_MOUNT_Z_FT = NOSE_AXLE_Z_FT + 3.280839920 * sin(radians(45))
+# Center of the drawn propeller blades (SR22_exterior.obj, hub Y 1.33 m,
+# blade sockets Z -2.57204 m) in ACF coordinates.
+PROP_Y_FT = 0.4265
+PROP_Z_FT = -7.2902
 MAIN_MOUNT_X_FT = TRACK_FT / 2 - 3.200000048 * sin(radians(37))
 
 
@@ -226,10 +232,10 @@ SETTINGS = {
     # Preserve the design advance ratio and therefore the host blade twist.
     "_prop/0/_des_kts_acf": 165 * 74 / 78,
     # Align the native disc and the uncompressed wheel centers to the exterior.
-    "_engn/0/_part_y": 0.4265,
-    "_engn/0/_part_z": -6.65,
-    "_blad/0/_part_y": 0.4265,
-    "_blad/0/_part_z": -6.65,
+    "_engn/0/_part_y": PROP_Y_FT,
+    "_engn/0/_part_z": PROP_Z_FT,
+    "_blad/0/_part_y": PROP_Y_FT,
+    "_blad/0/_part_z": PROP_Z_FT,
     "_gear/0/_gear_z": NOSE_MOUNT_Z_FT,
     "_gear/1/_gear_x": -MAIN_MOUNT_X_FT,
     "_gear/2/_gear_x": MAIN_MOUNT_X_FT,
