@@ -169,11 +169,15 @@ impl Startup {
     }
 }
 
+/// Percent power from which the target fuel flow shows. The handbook only says
+/// that it goes at low power. Garmin's trainer shows none at 53 and one at 57.
+const TARGET_FROM: f64 = 55.0;
+
 /// Target fuel flow for the cruise row, or 0 when none applies.
 #[allow(clippy::manual_range_contains)]
 pub fn target(firing: bool, measured: f64, row: &Cruise) -> f64 {
     if firing
-        && measured >= 40.0
+        && measured >= TARGET_FROM
         && measured < 75.0
         && row.valid
         && row.flow_valid

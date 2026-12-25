@@ -141,7 +141,8 @@ dial faces and inverted active keys follow the stock X1000.
   It disappears outside the published altitude range. The cyan pointer
   uses a [POH cruise lookup](book.md) when altitude, temperature, RPM,
   manifold pressure and mixture technique give a valid flow below 75%
-  indicated power. The low-power cutoff of 40% is an estimate.
+  indicated power. It is hidden below 55%, as in Garmin's trainer, which
+  shows none at 53% and one at 57%.
 * **Temperatures** show four physical cylinders, with the hottest readings
   on the map strip. The full page marks CHT from 100–500 °F and EGT from
   1,000–1,600 °F as specified on [POH page 7-35](https://atlasaviation.com/wp-content/uploads/2025/09/Cirrus-SR-20-G6-POH.pdf#page=261).

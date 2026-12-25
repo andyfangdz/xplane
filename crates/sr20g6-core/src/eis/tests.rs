@@ -176,7 +176,8 @@ fn main() {
         flow_valid: true,
     };
     assert!(target(true, 67.0, &row) == 10.5);
-    assert!(target(true, 75.0, &row) == 0.0 && target(true, 39.0, &row) == 0.0);
+    assert!(target(true, 75.0, &row) == 0.0 && target(true, 53.0, &row) == 0.0);
+    assert!(target(true, 57.0, &row) == 10.5);
     assert!(target(false, 67.0, &row) == 0.0 && target(true, 67.0, &Cruise::default()) == 0.0);
     let high_power = Cruise {
         valid: true,
