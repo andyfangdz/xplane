@@ -42,6 +42,10 @@ The native suite also checks the listed XPLM exports, the sandbox preferences di
 
 A panel capture expands retained drawings into the same ordered `commands` as immediate drawing. The `retained` object counts completed recordings, successful top-level replays, destroyed drawings, and live handles across captures. The native fixture compares a textured mesh, polygon, and text drawn both ways under two destination transforms and an intersecting clip. It also exercises Unicode string fitting, word wrapping, and baseline metrics against a real font face.
 
+The SDK maintains built-in device handles across callback registration and removal. The headless rheostat is fully bright. Plugin enumeration includes the simulator and the loaded plugin. Downloaded METAR reports are empty. Flight plan save and load round-trip the explicit 1100 route legs, including named coordinates, with a synthetic cycle of 0000 on save.
+
+Each PCM request logs its frame, channel, byte count, format, rate, channel count, loop flag and bus. Non-looping sounds complete on the first simulated frame at or after their nominal duration. Stopping a sound completes it once. This models callback lifetime at the supplied sample rate. It does not emulate FMOD events, mixing, pitch changes or audio from other processes.
+
 The map fixture exercises two panel map displays. Each becomes ready one host frame after creation. Projection and inverse projection use a spherical transverse Mercator within the datum's local hemisphere. A capture records the requested layers, range, orientation, panel rectangle, transformed bounds and scissor. A null view uses the aircraft position and the selected side's seeded EFIS inputs. The fallback range is 40 NM. Retained map commands use the view supplied at recording time. The host supplies no map scenery or weather tiles, so EGPWS altitude queries report unavailable. The fixture also checks custom avionics popup visibility, OS pop-out and VR placement, including a headset disconnect. Each `draw` capture lists the registered `avionics_popups` even when an on-demand screen does not redraw. Headset placement, rendered scenery and clickable VR hardware require X-Plane.
 
 To exercise the G1000 example itself, supply the installed ProFont face and a fresh output directory. The synthetic airport scenario checks the nearest airport, layer and scale settings, projected airport and aircraft markers, power loss and returning to the stock MFD.
@@ -99,7 +103,7 @@ Profile schema version 1 supports:
 | `parked_height_m` | Aircraft's local Y/AGL above the configured field elevation. |
 | `mass_kg`, `tail_number` | Optional parked total mass and tail number; `null` leaves them unspecified. |
 | `engine_count` | Number of engine slots to derive; zero means unspecified. |
-| `avionics` | Optional `{ "bus_index": 0, "nominal_volts": 24.0 }` for the SDK avionics voltage ratio. |
+| `avionics` | Optional `{ "bus_index": 0, "nominal_volts": 24.0 }` for the SDK avionics voltage ratio. Add `"device_buses": {"7": 1}` inside this object to power the G1000 MFD (device 7) from bus 1 while other devices use the default bus. |
 | `engine_indicators` | Float-array mappings with full `source`/`destination` dataref names and a `scale`, applied to every configured engine slot each frame. Source and destination arrays must exist in the catalog or `datarefs`. |
 | `datarefs` | Typed simulator-owned seeds, applied after common simulator defaults and before the plugin starts. |
 | `cold`, `running` | Typed simulator overrides applied after plugin enable, before initial plane/airport/scenery messages, selected by `--flight-start`. |

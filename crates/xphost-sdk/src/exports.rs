@@ -563,6 +563,19 @@ pub unsafe extern "C" fn XPLMFindSymbol(name: *const std::ffi::c_char) -> *mut s
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn XPLMCountPlugins() -> i32 {
+    // The simulator and the single plugin under test, as in XPLMGetPluginInfo.
+    2
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn XPLMGetNthPlugin(index: i32) -> XPLMPluginID {
+    if (0..XPLMCountPlugins()).contains(&index) {
+        index
+    } else {
+        XPLM_NO_PLUGIN_ID
+    }
+}
+#[unsafe(no_mangle)]
 pub extern "C" fn XPLMReloadThisPlugin(for_replacement: i32) {
     // The headless host has no replacement-dialog event loop. Record the
     // request for its one loaded plugin; keep the callback on its live stack.
@@ -1126,15 +1139,38 @@ pub extern "C" fn XPLMUnregisterDrawCallback(
     1
 }
 #[unsafe(no_mangle)]
+pub extern "C" fn XPLMGetAvionicsHandle(device: XPLMDeviceID) -> XPLMAvionicsID {
+    if !(0..=19).contains(&device) && device != xplm_device_MCDU_3 {
+        return std::ptr::null_mut();
+    }
+    let mut s = state();
+    if let Some((&id, _)) = s.popups.iter().find(|(_, p)| p.device() == Some(device)) {
+        return handle(id);
+    }
+    let id = s.handle();
+    s.popups
+        .insert(id, crate::popup::Popup::new(device.to_string(), false));
+    handle(id)
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn XPLMGetAvionicsBrightnessRheo(id: XPLMAvionicsID) -> f32 {
+    if XPLMIsAvionicsBound(id) != 0 {
+        1.0
+    } else {
+        -1.0
+    }
+}
+#[unsafe(no_mangle)]
 pub extern "C" fn XPLMIsAvionicsBound(inHandle: XPLMAvionicsID) -> ::std::os::raw::c_int {
     state().popups.contains_key(&index(inHandle)) as i32
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn XPLMGetAvionicsBusVoltsRatio(inHandle: XPLMAvionicsID) -> f32 {
     let s = state();
+    let device = s.popups.get(&index(inHandle)).and_then(|p| p.device());
     s.config
         .as_ref()
-        .map(|c| c.profile.avionics_ratio(&s.store))
+        .map(|c| c.profile.device_ratio(&s.store, device))
         .unwrap_or(0.)
 }
 #[unsafe(no_mangle)]
@@ -1379,6 +1415,23 @@ pub unsafe extern "C" fn XPLMGetWeatherAtLocation(
         1
     }
 }
+/// # Safety
+/// The SDK supplies a writable fixed string. No downloaded weather is available.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn XPLMGetMETARForAirport(
+    airport_id: *const std::ffi::c_char,
+    report: *mut XPLMFixedString150_t,
+) {
+    unsafe { output(report, XPLMFixedString150_t { buffer: [0; 150] }) };
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn XPLMFindFirstNavAidOfType(kind: XPLMNavType) -> XPLMNavRef {
+    state()
+        .nav
+        .iter()
+        .position(|n| n.kind & kind != 0)
+        .map_or(-1, |i| i as i32)
+}
 #[unsafe(no_mangle)]
 pub extern "C" fn XPLMGetFirstNavAid() -> XPLMNavRef {
     if state().nav.is_empty() { -1 } else { 0 }
@@ -1507,17 +1560,75 @@ pub extern "C" fn XPLMSetFMSFlightPlanEntryInfo(
         lon: n.lon,
     };
     if let Some(p) = s.plans.get_mut(inFlightPlan as usize) {
-        if let Some(existing) = p.entries.get_mut(index) {
-            *existing = entry;
-        } else if index == p.entries.len() {
-            p.entries.push(entry);
-        } else {
-            return;
-        }
-        if p.destination < 0 {
-            p.destination = inIndex;
-        }
+        p.set_entry(index, entry);
     }
+}
+/// # Safety
+/// A non-null ID spans the given number of bytes, with or without a final NUL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn XPLMSetFMSFlightPlanEntryLatLonWithId(
+    plan: XPLMNavFlightPlan,
+    index: i32,
+    lat: f32,
+    lon: f32,
+    altitude_ft: i32,
+    id: *const std::ffi::c_char,
+    len: u32,
+) {
+    if !(-90.0..=90.0).contains(&lat)
+        || !(-180.0..=180.0).contains(&lon)
+        || len > 256
+        || (len > 0 && id.is_null())
+    {
+        return;
+    }
+    let bytes = if len == 0 {
+        &[][..]
+    } else {
+        unsafe { std::slice::from_raw_parts(id.cast::<u8>(), len as usize) }
+    };
+    let id = bytes.split(|b| *b == 0).next().unwrap_or_default();
+    let Ok(id) = std::str::from_utf8(id) else {
+        return;
+    };
+    if let Some(p) = state().plans.get_mut(plan as usize) {
+        p.set_entry(
+            index as usize,
+            PlanEntry {
+                kind: xplm_Nav_LatLon,
+                nav_ref: -1,
+                id: id.to_owned(),
+                altitude_ft,
+                lat,
+                lon,
+            },
+        );
+    }
+}
+/// # Safety
+/// A non-null buffer must be writable for len bytes. A short buffer receives
+/// the prefix without a terminator, and the return size always includes NUL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn XPLMSaveFMSFlightPlan(
+    device: i32,
+    buffer: *mut std::ffi::c_char,
+    len: u32,
+) -> u32 {
+    if !(0..=1).contains(&device) {
+        return 0;
+    }
+    let mut text = state().plans[device as usize].to_fms();
+    text.push('\0');
+    if !buffer.is_null() {
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                text.as_ptr(),
+                buffer.cast(),
+                text.len().min(len as usize),
+            )
+        };
+    }
+    text.len() as u32
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn XPLMClearFMSFlightPlanEntry(
@@ -1609,24 +1720,6 @@ pub unsafe extern "C" fn XPLMLoadFMSFlightPlan(
     } else {
         s.log_raw("xphost: unsupported or malformed FMS 1100 buffer; previous plan retained\n");
     }
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn XPLMPlayPCMOnBus(
-    audioBuffer: *mut ::std::os::raw::c_void,
-    bufferSize: i32,
-    soundFormat: FMOD_SOUND_FORMAT,
-    freqHz: ::std::os::raw::c_int,
-    numChannels: ::std::os::raw::c_int,
-    loop_: ::std::os::raw::c_int,
-    audioType: XPLMAudioBus,
-    inCallback: XPLMPCMComplete_f,
-    inRefcon: *mut ::std::os::raw::c_void,
-) -> *mut FMOD_CHANNEL {
-    handle(state().handle())
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn XPLMStopAudio(fmod_channel: *mut FMOD_CHANNEL) -> FMOD_RESULT {
-    0
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn XPLMSetAudioPosition(

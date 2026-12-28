@@ -12,6 +12,7 @@
 #include "XPLMNavigation.h"
 #include "XPLMScenery.h"
 #include "XPLMWeather.h"
+#include "XPLMSound.h"
 #include <windows.h>
 #include <algorithm>
 #include <cstring>
@@ -46,14 +47,26 @@ float ReentrantGet(void*){return XPLMGetDataf(XPLMFindDataRef("xphost/test/value
 float BusRatio(void*){return XPLMGetAvionicsBusVoltsRatio(nullptr);}
 float UnregisterGet(void*){XPLMUnregisterDataAccessor(self_ref);return 7.f;}
 XPLMDataRef FloatRef(const char* name,XPLMGetDataf_f getter){return XPLMRegisterDataAccessor(name,xplmType_Float,0,nullptr,nullptr,getter,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr);}
+int completions = 0;
+void Complete(void* ref, FMOD_RESULT status) {
+ Check("PCM completion", ref == &completions && status == FMOD_OK && XPLMCountPlugins() == 2);
+ ++completions;
+}
 float ContractLoop(float,float,int frame,void*){
  ++contract_loops;
  if(contract_loops==1){contract_first_frame=frame;XPLMScheduleFlightLoop(contract_loop,-3.f,1);}
- else{contract_gap=frame-contract_first_frame;XPLMDestroyFlightLoop(contract_loop);}
+ else{Check("PCM completes once", completions == 2);contract_gap=frame-contract_first_frame;XPLMDestroyFlightLoop(contract_loop);}
  return -1.f;
 }
 int Contracts(XPLMCommandRef,XPLMCommandPhase phase,void*){
  if(phase!=xplm_CommandBegin)return 1;
+ static short pcm[16]{};
+ completions = 0;
+ auto play = [](int loop) { return XPLMPlayPCMOnBus(pcm, sizeof pcm, FMOD_SOUND_FORMAT_PCM16,
+     44100, 2, loop, xplm_AudioInterior, Complete, &completions); };
+ auto channel = play(1);
+ Check("PCM stop", channel && XPLMStopAudio(channel) == FMOD_OK && XPLMStopAudio(channel) != FMOD_OK && completions == 1);
+ Check("PCM scheduled", play(0) && completions == 1);
  char systemPath[512]{}, prefsPath[512]{};
  XPLMGetSystemPath(systemPath);
  XPLMGetPrefsPath(prefsPath);
@@ -79,6 +92,12 @@ int Contracts(XPLMCommandRef,XPLMCommandPhase phase,void*){
  auto ro=XPLMFindDataRef("sim/test/read_only");Check("catalog readonly metadata",ro&&!XPLMCanWriteDataRef(ro));XPLMSetDataf(ro,4.5f);Check("sim fixture override",XPLMGetDataf(ro)==4.5f);
  double lat=0,lon=0,alt=0,x=0,y=0,z=0;XPLMLocalToWorld(123.,45.,-678.,&lat,&lon,&alt);XPLMWorldToLocal(lat,lon,alt,&x,&y,&z);
  Check("coordinate roundtrip",std::abs(x-123.)<1e-6&&std::abs(y-45.)<1e-6&&std::abs(z+678.)<1e-6);
+ Check("plugin enumeration", XPLMCountPlugins() == 2 && XPLMGetNthPlugin(0) == 0
+       && XPLMGetNthPlugin(1) == XPLMGetMyID() && XPLMGetNthPlugin(2) == XPLM_NO_PLUGIN_ID);
+ XPLMFixedString150_t metar{};
+ metar.buffer[0] = 'X';
+ XPLMGetMETARForAirport("TEST", &metar);
+ Check("no downloaded weather", !metar.buffer[0]);
  XPLMWeatherInfo_t weather{};weather.structSize=sizeof weather;
  Check("weather",XPLMGetWeatherAtLocation(0,0,1000,&weather)&&std::abs(weather.temperature_alt-8.5f)<0.001f&&weather.pressure_alt>89000&&weather.pressure_alt<91000);
  XPLMCreateWindow_t window{};window.structSize=sizeof window;window.left=1;window.top=20;window.right=30;window.bottom=4;window.visible=1;
@@ -97,6 +116,7 @@ int Contracts(XPLMCommandRef,XPLMCommandPhase phase,void*){
  XPLMTakeKeyboardFocus(nullptr);Check("release keyboard focus",!XPLMHasKeyboardFocus(w));
  XPLMTakeKeyboardFocus(w);XPLMDestroyWindow(w);Check("destroy clears keyboard focus",!XPLMHasKeyboardFocus(w));
  auto nav=XPLMGetFirstNavAid();Check("nav before plugin start",nav_at_start==1&&nav!=XPLM_NAV_NOT_FOUND);
+ Check("first VOR", XPLMFindFirstNavAidOfType(xplm_Nav_VOR) == nav);
  XPLMNavType kind=0;float height=0;int frequency=0;char ident[32]{};XPLMGetNavAidInfo(nav,&kind,nullptr,nullptr,&height,&frequency,nullptr,ident,nullptr,nullptr);
  Check("nav types and units",kind==xplm_Nav_VOR&&frequency==11680&&std::abs(height-30.48f)<0.001f&&std::strcmp(ident,"TEST")==0);
  XPLMSetFMSFlightPlanEntryInfo(xplm_Fpl_Pilot_Primary,0,nav,1000);XPLMSetDirectToFMSFlightPlanEntry(xplm_Fpl_Pilot_Primary,0);
@@ -121,6 +141,18 @@ int Contracts(XPLMCommandRef,XPLMCommandPhase phase,void*){
  XPLMGetFMSFlightPlanEntryInfo(plan, 1, &waypointType, waypoint, &waypointRef, &waypointAltitude, &waypointLat, &waypointLon);
  Check("FMS coordinate leg", XPLMGetDestinationFMSFlightPlanEntry(plan) == 1 && waypointType == xplm_Nav_LatLon && waypointRef == XPLM_NAV_NOT_FOUND
        && std::strcmp(waypoint, "FIX1") == 0 && waypointAltitude == 2200 && waypointLat == 41.f && waypointLon == -74.5f);
+ XPLMSetFMSFlightPlanEntryLatLonWithId(plan, 1, 40.f, -75.f, 2300, "MARK!", 4);
+ char prefix[3] = {'?', '?', '?'};
+ auto needed = XPLMSaveFMSFlightPlan(1, prefix, 2);
+ Check("short save", needed > 2 && prefix[0] == 'I' && prefix[1] == '\n' && prefix[2] == '?');
+ std::vector<char> saved(needed);
+ Check("full save", needed && XPLMSaveFMSFlightPlan(1, saved.data(), needed) == needed && !saved.back());
+ XPLMClearFMSFlightPlanEntry(plan, 1);
+ XPLMLoadFMSFlightPlan(1, saved.data(), needed);
+ XPLMGetFMSFlightPlanEntryInfo(plan, 1, &waypointType, waypoint, &waypointRef, &waypointAltitude, &waypointLat, &waypointLon);
+ Check("named coordinate roundtrip", waypointType == xplm_Nav_LatLon && !std::strcmp(waypoint, "MARK")
+       && waypointLat == 40.f && waypointLon == -75.f && waypointAltitude == 2300);
+ XPLMSetDestinationFMSFlightPlanEntry(plan, 1);
  XPLMLoadFMSFlightPlan(1, fms, 25);
  Check("truncated FMS preserves plan", XPLMCountFMSFlightPlanEntries(plan) == 2 && XPLMGetDestinationFMSFlightPlanEntry(plan) == 1);
  XPLMClearFMSFlightPlanEntry(plan, 0);

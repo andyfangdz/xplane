@@ -33,6 +33,9 @@ pub struct AircraftProfile {
 pub struct AvionicsProfile {
     pub bus_index: usize,
     pub nominal_volts: f32,
+    /// Optional bus index by SDK built-in device ID.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub device_buses: BTreeMap<i32, usize>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -141,7 +144,12 @@ impl AircraftProfile {
             return Err("invalid profile tail_number".into());
         }
         if self.avionics.as_ref().is_some_and(|a| {
-            a.bus_index >= MAX_ELEMENTS || !a.nominal_volts.is_finite() || a.nominal_volts <= 0.
+            a.bus_index >= MAX_ELEMENTS
+                || a.device_buses
+                    .iter()
+                    .any(|(&id, &bus)| id < 0 || bus >= MAX_ELEMENTS)
+                || !a.nominal_volts.is_finite()
+                || a.nominal_volts <= 0.
         }) {
             return Err(
                 "profile avionics needs a bounded bus_index and positive finite nominal_volts"
@@ -195,12 +203,18 @@ impl AircraftProfile {
         }
     }
     pub fn avionics_ratio(&self, store: &Store) -> f32 {
+        self.device_ratio(store, None)
+    }
+    pub fn device_ratio(&self, store: &Store, device: Option<i32>) -> f32 {
         let Some(avionics) = &self.avionics else {
             return 0.;
         };
+        let bus = device
+            .and_then(|id| avionics.device_buses.get(&id).copied())
+            .unwrap_or(avionics.bus_index);
         let voltage = store
             .find("sim/cockpit2/electrical/bus_volts")
-            .and_then(|id| store.entries[id].floats.get(avionics.bus_index))
+            .and_then(|id| store.entries[id].floats.get(bus))
             .copied()
             .unwrap_or_default();
         (voltage / avionics.nominal_volts).clamp(0., 1.)
@@ -265,6 +279,7 @@ mod tests {
         let mut profile = AircraftProfile::builtin("c182").unwrap();
         profile.engine_count = 2;
         profile.avionics = Some(AvionicsProfile {
+            device_buses: BTreeMap::from([(7, 4)]),
             bus_index: 1,
             nominal_volts: 12.,
         });
@@ -288,6 +303,7 @@ mod tests {
         .floats;
         assert!((rpm[1] - 2. * rpm[0]).abs() < 1e-5);
         assert_eq!(profile.avionics_ratio(&store), 0.5);
+        assert_eq!(profile.device_ratio(&store, Some(7)), 0.0);
         profile.avionics.as_mut().unwrap().nominal_volts = 0.;
         assert!(profile.validate().is_err());
         assert!(AircraftProfile::from_json(r#"{"schema_version":99}"#).is_err());

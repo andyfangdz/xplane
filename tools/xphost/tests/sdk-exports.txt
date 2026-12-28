@@ -13,6 +13,7 @@ XPLMCommandBegin
 XPLMCommandEnd
 XPLMCommandOnce
 XPLMCountFMSFlightPlanEntries
+XPLMCountPlugins
 XPLMCreateAvionicsEx
 XPLMCreateCommand
 XPLMCreateFlightLoop
@@ -39,6 +40,7 @@ XPLMEndRetainedDrawing
 XPLMFindAircraftMenu
 XPLMFindCommand
 XPLMFindDataRef
+XPLMFindFirstNavAidOfType
 XPLMFindNavAid
 XPLMFindPluginBySignature
 XPLMFindPluginsMenu
@@ -48,7 +50,9 @@ XPLMFontFitReverse
 XPLMFontGetLineCount
 XPLMGenerateTextureNumbers
 XPLMGetAllMonitorBoundsGlobal
+XPLMGetAvionicsBrightnessRheo
 XPLMGetAvionicsBusVoltsRatio
+XPLMGetAvionicsHandle
 XPLMGetCycleNumber
 XPLMGetDataRefTypes
 XPLMGetDatab
@@ -60,12 +64,14 @@ XPLMGetDatavi
 XPLMGetElapsedTime
 XPLMGetFirstNavAid
 XPLMGetGPSDestination
+XPLMGetMETARForAirport
 XPLMGetMagneticVariation
 XPLMGetMouseLocationGlobal
 XPLMGetMyID
 XPLMGetNavAidInfo
 XPLMGetNextNavAid
 XPLMGetNthAircraftModel
+XPLMGetNthPlugin
 XPLMGetPluginInfo
 XPLMGetPrefsPath
 XPLMGetScreenBoundsGlobal
@@ -101,14 +107,15 @@ XPLMRegisterDrawCallback
 XPLMRegisterFlightLoopCallback
 XPLMReloadThisPlugin
 XPLMRemoveMenuItem
+XPLMSaveFMSFlightPlan
 XPLMScheduleFlightLoop
 XPLMSetAudioCone
 XPLMSetAudioFadeDistance
 XPLMSetAudioPitch
 XPLMSetAudioPosition
 XPLMSetAudioVolume
-XPLMSetAvionicsPopupVisible
 XPLMSetAvionicsMappedToVR
+XPLMSetAvionicsPopupVisible
 XPLMSetDatab
 XPLMSetDatad
 XPLMSetDataf
@@ -118,6 +125,7 @@ XPLMSetDatavi
 XPLMSetDirectToFMSFlightPlanEntry
 XPLMSetDisplayedFMSFlightPlanEntry
 XPLMSetFMSFlightPlanEntryInfo
+XPLMSetFMSFlightPlanEntryLatLonWithId
 XPLMSetGraphicsState
 XPLMSetMenuItemName
 XPLMSetWindowGeometry

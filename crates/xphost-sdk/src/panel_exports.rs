@@ -29,12 +29,16 @@ pub unsafe extern "C" fn XPLMRegisterAvionicsCallbacksEx(
     if size < content {
         return null_mut();
     }
+    let device = unsafe { (*p).deviceId };
+    let builtin = crate::exports::XPLMGetAvionicsHandle(device);
+    if builtin.is_null() {
+        return null_mut();
+    }
+    let id = index(builtin);
     let mut s = state();
-    let id = s.handle();
-    s.popups.insert(
-        id,
-        crate::popup::Popup::new(unsafe { (*p).deviceId }.to_string(), false),
-    );
+    if !s.customized.insert(id) {
+        return null_mut();
+    }
     // The legacy struct ends immediately before contentType.
     if size >= content + 4 && unsafe { (*p).contentType } == xplm_WindowContentTypePanelGraphics {
         let a = unsafe {
@@ -95,7 +99,10 @@ pub extern "C" fn XPLMDestroyAvionics(id: XPLMAvionicsID) {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn XPLMUnregisterAvionicsCallbacks(id: XPLMAvionicsID) {
-    XPLMDestroyAvionics(id);
+    let mut s = state();
+    if s.customized.remove(&index(id)) {
+        s.avionics.remove(&index(id));
+    }
 }
 
 // SDK buffers stay live until the call returns. Reject malformed dimensions

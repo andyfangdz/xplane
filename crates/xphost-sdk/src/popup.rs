@@ -18,6 +18,14 @@ pub struct Popup {
 }
 
 impl Popup {
+    pub fn device(&self) -> Option<i32> {
+        if self.custom {
+            None
+        } else {
+            self.name.parse().ok()
+        }
+    }
+
     pub fn new(name: String, custom: bool) -> Self {
         Self {
             name,
@@ -31,6 +39,7 @@ impl Popup {
 pub fn capture(s: &State) -> Vec<Value> {
     s.popups
         .iter()
+        .filter(|(id, p)| p.custom || p.visible || s.customized.contains(id))
         .map(|(id, p)| {
             json!({
                 "id":id, "name":p.name, "custom":p.custom, "visible":p.visible,

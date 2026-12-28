@@ -469,6 +469,7 @@ pub fn step(dt: f64) {
             s.loops.len(),
         )
     };
+    crate::audio::advance(now);
     for id in held {
         dispatch(id, 1);
     }

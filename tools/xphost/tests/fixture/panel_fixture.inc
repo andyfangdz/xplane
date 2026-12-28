@@ -116,7 +116,10 @@ int open(XPLMCommandRef, XPLMCommandPhase phase, void*) {
     c.deviceId = xplm_device_G1000_PFD_1;
     c.drawCallbackBefore = c.drawCallbackAfter = draw_builtin;
     c.contentType = xplm_WindowContentTypePanelGraphics;
+    auto prior = XPLMGetAvionicsHandle(c.deviceId);
     builtin = XPLMRegisterAvionicsCallbacksEx(&c);
+    Check("builtin lookup", prior == builtin && XPLMGetAvionicsHandle(c.deviceId) == builtin
+          && XPLMGetAvionicsBrightnessRheo(builtin) == 1.f);
     Check("panel registrations", window && device && builtin);
     return 1;
 }
@@ -125,6 +128,7 @@ void shutdown() {
     XPLMDestroyWindow(window);
     XPLMDestroyAvionics(device);
     XPLMUnregisterAvionicsCallbacks(builtin);
+    Check("persistent builtin", XPLMGetAvionicsHandle(xplm_device_G1000_PFD_1) == builtin);
     XPLMDestroyTextureAtlas(atlas);
     XPLMDestroyFont(font);
     XPLMDestroyInstance(instance);

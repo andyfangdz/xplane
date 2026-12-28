@@ -192,6 +192,47 @@ impl Default for Plan {
     }
 }
 impl Plan {
+    pub fn set_entry(&mut self, index: usize, entry: PlanEntry) {
+        if index >= MAX_FMS_ENTRIES || index > self.entries.len() {
+            return;
+        }
+        if index == self.entries.len() {
+            self.entries.push(entry);
+        } else {
+            self.entries[index] = entry;
+        }
+        if self.destination < 0 {
+            self.destination = index as i32;
+        }
+    }
+
+    /// Write the explicit route held by this host. There is no AIRAC cycle
+    /// or procedure database in the synthetic flight plan.
+    pub fn to_fms(&self) -> String {
+        use std::fmt::Write;
+        let mut text = format!(
+            "I\n1100 Version\nCYCLE 0000\nNUMENR {}\n",
+            self.entries.len()
+        );
+        for entry in &self.entries {
+            let kind = match entry.kind {
+                1 => 1,
+                2 => 2,
+                4 => 3,
+                512 => 11,
+                _ => 28,
+            };
+            let id = entry.id.split_whitespace().next().unwrap_or("USER");
+            writeln!(
+                text,
+                "{kind} {id} DRCT {} {} {}",
+                entry.altitude_ft, entry.lat, entry.lon
+            )
+            .expect("writing to String");
+        }
+        text
+    }
+
     pub fn clear_entry(&mut self, index: usize) {
         if index >= self.entries.len() {
             return;

@@ -4,6 +4,11 @@
 use std::ffi::{c_char, c_void};
 pub type Message = unsafe extern "C" fn(i32, i32, *mut c_void);
 unsafe extern "C" {
+    pub fn xp_pcm(
+        f: unsafe extern "C" fn(*mut c_void, i32),
+        refcon: *mut c_void,
+        status: i32,
+    ) -> u32;
     pub fn xp_draw_window(
         f: unsafe extern "C" fn(*mut c_void, *mut c_void),
         window: *mut c_void,
