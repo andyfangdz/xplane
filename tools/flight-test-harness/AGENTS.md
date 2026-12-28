@@ -12,6 +12,6 @@
 ## Agent process
 
 - Parallel agents are for offline work. Run simulator sessions one at a time through the harness entry point.
-- Get the user's ack before anything that disturbs their desktop: launching or focusing X-Plane, input injection, installs.
+- The owner authorized X-Plane tests on 2026-12-27. Run tests and reruns without asking again, including simulator launch, focus, test input and temporary installs. Restore and verify the prior installation and settings afterward. Permanent installs still require approval.
 - When running unattended, never block on a question; ask in plain text with a stated default and continue.
 - One concern per commit, staged by explicit path.
